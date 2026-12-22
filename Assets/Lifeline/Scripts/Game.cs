@@ -34,12 +34,12 @@ namespace Lifeline
         public readonly List<Procedure> procs = new List<Procedure>();
         public string lastResults = "";
 
-        bool demo; int lesson; int token; bool running; bool priorityFlag;
+        int lesson; int token; bool running; bool priorityFlag;
         Transform stage; HeartBeat monitor; TextMeshPro hud, msg; string msgText; float msgUntil, hudTimer;
         readonly List<GameObject> hinted = new List<GameObject>();
         readonly Dictionary<InjuryKind, float> trainTime = new Dictionary<InjuryKind, float>();
-        InputAction skip; float cutEnd; Vector2 cutPos = new Vector2(-.5f, .2f), cutVel = new Vector2(.55f, .4f);
-        Transform cutText; Renderer cutRend;
+        InputAction skip; float cutStart, cutLength; TextMeshPro subtitle;
+        static readonly Color Sky = new Color(.35f, .45f, .65f), Void = new Color(.08f, .06f, .12f);
 
         static readonly InjuryKind[] AllKinds = { InjuryKind.Tourniquet, InjuryKind.Packing, InjuryKind.Splint };
         static readonly string[] KindName = { "Tourniquet", "Wound packing", "Splint" };
@@ -85,7 +85,7 @@ namespace Lifeline
 
         void SetBackdrop(bool crash)
         {
-            if (Camera.main != null) Camera.main.backgroundColor = crash ? new Color(.35f, .45f, .65f) : new Color(.08f, .06f, .12f);
+            if (Camera.main != null) Camera.main.backgroundColor = crash ? Sky : Void;
         }
 
         // ---------------------------------------------------------------- stage helpers
@@ -139,22 +139,37 @@ namespace Lifeline
         // ---------------------------------------------------------------- run start + cutscene
         public void StartRun(bool isDemo)
         {
-            demo = isDemo; kinds.Clear(); trainTime.Clear();
+            kinds.Clear(); trainTime.Clear();
             if (isDemo) kinds.Add(InjuryKind.Tourniquet);
             else for (int i = 0; i < 3; i++) if (sel[i]) kinds.Add(AllKinds[i]);
             if (kinds.Count == 0) return;
             StartCutscene();
         }
 
-        // Placeholder cutscene: a bouncing "DVD" logo. Real crash animation comes later.
+        // The crash is an animation in Resources/Cutscene.fbx (it plays by itself). Words are added here.
         void StartCutscene()
         {
             ClearStage(); SetBackdrop(true); stageName = "CUTSCENE"; inCutscene = true;
-            cutEnd = Time.time + (demo ? 6f : 12f);
-            U.Prim(PrimitiveType.Cube, "Screen", stage, new Vector3(0, 1.6f, 2.4f), new Vector3(2.6f, 1.5f, .05f), Color.black, false);
-            var t = U.Text("Bounce", stage, Vector3.zero, "LIFELINE", .2f, Color.cyan, 1f);
-            cutText = t.transform; cutRend = t.GetComponent<Renderer>();
-            Label("Cutscene placeholder.  Press A (or Space) to skip.", new Vector3(0, .8f, 2.3f), .07f);
+            var scene = Instantiate(Resources.Load<GameObject>("Cutscene"), stage);
+            cutStart = Time.time; cutLength = scene.GetComponent<Animation>().clip.length;
+            subtitle = Label("", new Vector3(0, 1.75f, 2.2f), .11f, 2.6f);   // above the hands
+        }
+
+        // Start time in seconds and what is said. An empty line clears the text.
+        static readonly (float t, string s)[] Lines =
+        {
+            (0f, "Press A (or Space) to skip"), (2.5f, "Nice quiet morning. Just me and my coffee."), (5.6f, ""),
+            (8.3f, "OH NO. Are they okay?!"), (10.2f, "What do I do? I don't know what to do!"), (12.5f, ""),
+            (15f, "GUIDE: Yo, I gotchu."), (17f, "GUIDE: Time is stopped. Let me show you how to help."),
+        };
+
+        void TickCutscene()
+        {
+            float t = Time.time - cutStart;
+            foreach (var l in Lines) if (t >= l.t) subtitle.text = l.s;
+            // The sky darkens into the void while the city shrinks away.
+            if (Camera.main != null) Camera.main.backgroundColor = Color.Lerp(Sky, Void, (t - 16.5f) / 3f);
+            if (skip.WasPressedThisFrame() || t > cutLength) SkipCutscene();
         }
 
         public void SkipCutscene() { if (inCutscene) StartTraining(0, true); }
@@ -176,7 +191,7 @@ namespace Lifeline
                 U.Prim(PrimitiveType.Sphere, "GuideHead", stage, new Vector3(-1.4f, 1.95f, 1.6f), Vector3.one * .25f, new Color(.8f, .6f, 1f), false);
                 U.Text("GuideTag", stage, new Vector3(-1.4f, 2.3f, 1.6f), "GUIDE", .08f, Color.white, 1f, true);
             }
-            U.Prim(PrimitiveType.Cube, "Stretcher", stage, new Vector3(.1f, .4f, 1.15f), new Vector3(2.3f, .7f, .7f), new Color(.4f, .4f, .45f));
+            U.Prim(PrimitiveType.Cube, "Stretcher", stage, new Vector3(.1f, .4f, 1.15f), new Vector3(2.3f, .7f, .78f), new Color(.4f, .4f, .45f));
             U.Prim(PrimitiveType.Cube, "ToolTable", stage, new Vector3(0, .425f, .55f), new Vector3(3.4f, .85f, .4f), new Color(.45f, .3f, .2f));
             Patient = Patient.Build(stage, new Vector3(-.5f, .83f, 1.15f));
             PhoneObj = U.Btn("CALL 911", stage, new Vector3(1.4f, .91f, .55f), new Vector3(.3f, .12f, .3f), new Color(.8f, .1f, .1f), PressPhone);
@@ -204,8 +219,8 @@ namespace Lifeline
             {
                 var uppers = Patient.limbs.FindAll(l => !l.isLower);
                 var l = uppers[Random.Range(0, uppers.Count)];
-                inj.limb = l; inj.woundU = Random.Range(.18f, .30f); inj.site = l.Name; inj.baseBleed = T.tourniquetBleed;
-                inj.marker = Patient.Marker(l.At(inj.woundU), Color.red);
+                inj.limb = l; inj.woundU = l.isArm ? Random.Range(.06f, .10f) : Random.Range(.10f, .22f); inj.site = l.Name; inj.baseBleed = T.tourniquetBleed;
+                inj.marker = Patient.Marker(l.Top(inj.woundU), Color.red, .06f);
             }
             else if (k == InjuryKind.Packing)
             {
@@ -218,7 +233,7 @@ namespace Lifeline
                 var lowers = Patient.limbs.FindAll(l => l.isLower && l.group != avoidGroup);
                 var l = lowers[Random.Range(0, lowers.Count)];
                 inj.limb = l; inj.woundU = l.length / 2f; inj.site = l.Name;
-                inj.marker = Patient.Marker(l.At(inj.woundU), new Color(.2f, .4f, 1f));
+                inj.marker = Patient.Marker(l.Top(inj.woundU), new Color(.2f, .4f, 1f), .06f);
             }
             return inj;
         }
@@ -355,18 +370,7 @@ namespace Lifeline
         // ---------------------------------------------------------------- per-frame
         void Update()
         {
-            if (inCutscene)
-            {
-                float dt = Time.deltaTime;
-                cutPos += cutVel * dt;
-                bool hit = false;
-                if (Mathf.Abs(cutPos.x) > .95f) { cutVel.x = -cutVel.x; cutPos.x = Mathf.Clamp(cutPos.x, -.95f, .95f); hit = true; }
-                if (Mathf.Abs(cutPos.y) > .55f) { cutVel.y = -cutVel.y; cutPos.y = Mathf.Clamp(cutPos.y, -.55f, .55f); hit = true; }
-                if (hit) cutRend.material.color = Random.ColorHSV(0, 1, .6f, 1, 1, 1);
-                cutText.position = new Vector3(cutPos.x, 1.6f + cutPos.y, 2.35f);
-                if ((skip != null && skip.WasPressedThisFrame()) || Time.time > cutEnd) SkipCutscene();
-                return;
-            }
+            if (inCutscene) { TickCutscene(); return; }
             if (!running) return;
 
             float d = Time.deltaTime;

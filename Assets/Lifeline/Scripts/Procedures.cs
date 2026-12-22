@@ -83,9 +83,11 @@ namespace Lifeline
             item = Tool("Tourniquet", root, slot + new Vector3(0, .87f, 0), new Vector3(.22f, .03f, .06f), new Color(.15f, .15f, .15f), "Tourniquet");
             U.MakeGrabbable(item, OnRelease);
             var l = injury.limb;
-            zone = U.Prim(PrimitiveType.Cylinder, "Zone", root, l.At(injury.woundU + .0635f), new Vector3(.2f, .012f, .2f), new Color(.2f, 1f, .3f), false);
+            zone = U.Prim(PrimitiveType.Cylinder, "Zone", root, l.At(injury.woundU + .0635f), Ring(l.Radius(injury.woundU + .0635f) + .025f, .012f), new Color(.2f, 1f, .3f), false);
             zone.transform.up = l.Axis;
         }
+
+        static Vector3 Ring(float radius, float halfWidth) => new Vector3(radius * 2f, halfWidth, radius * 2f);
 
         public bool OnRelease(Transform t)
         {
@@ -111,7 +113,7 @@ namespace Lifeline
 
             // Good placement: wrap a band on the limb and show the next buttons.
             Vector3 p = best.At(uu);
-            band = U.Prim(PrimitiveType.Cylinder, "Band", root, p, new Vector3(.17f, .02f, .17f), new Color(.1f, .1f, .1f), false);
+            band = U.Prim(PrimitiveType.Cylinder, "Band", root, p, Ring(best.Radius(uu) + .01f, .02f), new Color(.1f, .1f, .1f), false);
             band.transform.up = best.Axis;
             Vector3 top = p + Vector3.up * .14f; Vector3 ax = best.Axis;
             strap = U.Btn("Strap", root, top + ax * -.16f, Vector3.one * .06f, new Color(.2f, .4f, 1f), OnStrap, false);
@@ -259,7 +261,7 @@ namespace Lifeline
     {
         public GameObject padItem, boardItem, check, tieA, tieB, tieX;
         bool tiedA, tiedB;
-        const float BoardLen = .7f;
+        float BoardLen => injury.limb.length + .2f;   // reaches 10 cm past the joint at each end
 
         protected override void Build()
         {
@@ -277,7 +279,7 @@ namespace Lifeline
             padItem = Tool("Pad", root, slot + new Vector3(-.2f, .87f, 0), new Vector3(.15f, .03f, .1f), new Color(.3f, .8f, .4f), "Pad");
             boardItem = Tool("Board", root, slot + new Vector3(.12f, .87f, 0), new Vector3(BoardLen, .02f, .07f), new Color(.6f, .4f, .2f), "Rigid board");
             U.MakeGrabbable(padItem, OnPad); U.MakeGrabbable(boardItem, OnBoard);
-            check = U.Btn("Check fingers/toes", root, l.At(0) - l.Axis * .12f + Vector3.up * .1f, Vector3.one * .07f, new Color(1f, .9f, .2f), OnCheck, false);
+            check = U.Btn("Check", root, l.At(0) - l.Axis * .17f + Vector3.up * .1f, Vector3.one * .07f, new Color(1f, .9f, .2f), OnCheck, false);
         }
 
         public void OnCheck() { Game.Touch(injury); if (Is("check1") || Is("check2")) Advance(); else Attempt("check1"); }
@@ -288,7 +290,8 @@ namespace Lifeline
             if (l.Radial(t.position) > .15f || l.U(t.position) < 0 || l.U(t.position) > l.length) return false;
             Game.Touch(injury);
             if (!Attempt("pad")) return false;
-            U.Prim(PrimitiveType.Cube, "PadOnLimb", root, l.At(l.length / 2f) + Vector3.up * .065f, new Vector3(l.length * .8f, .02f, .12f), new Color(.3f, .8f, .4f), false);
+            var pd = U.Prim(PrimitiveType.Cube, "PadOnLimb", root, l.Top(l.length / 2f) + Vector3.up * .01f, new Vector3(l.length * .8f, .02f, .1f), new Color(.3f, .8f, .4f), false);
+            pd.transform.rotation = l.Flat;
             padItem.SetActive(false); Advance(); return true;
         }
 
@@ -302,13 +305,13 @@ namespace Lifeline
             bool covers = Mathf.Abs(l.U(pos) - l.length / 2f) <= (BoardLen - l.length) / 2f;
             if (!aligned) { Game.Fail(injury, Mistake.BadSplint, "Lay the board along the limb, not across it."); return false; }
             if (!covers) { Game.Fail(injury, Mistake.BadSplint, "The board must reach past the joint above AND the joint below the break."); return false; }
-            var b = U.Prim(PrimitiveType.Cube, "BoardOnLimb", root, l.At(l.length / 2f) + Vector3.up * .09f, new Vector3(BoardLen, .02f, .07f), new Color(.6f, .4f, .2f), false);
-            b.transform.right = l.Axis;
+            var b = U.Prim(PrimitiveType.Cube, "BoardOnLimb", root, l.Top(l.length / 2f) + Vector3.up * .03f, new Vector3(BoardLen, .02f, .07f), new Color(.6f, .4f, .2f), false);
+            b.transform.rotation = l.Flat;
             boardItem.SetActive(false);
-            Vector3 top = Vector3.up * .16f; Vector3 ax = l.Axis; float uf = injury.woundU;
-            tieA = U.Btn("Tie above break", root, l.At(uf) + ax * .13f + top, Vector3.one * .06f, new Color(.2f, .4f, 1f), () => OnTie(1), false);
-            tieB = U.Btn("Tie below break", root, l.At(uf) - ax * .13f + top, Vector3.one * .06f, new Color(.2f, .4f, 1f), () => OnTie(2), false);
-            tieX = U.Btn("Tie ON break", root, l.At(uf) + top, Vector3.one * .06f, new Color(.8f, .2f, .2f), () => OnTie(3), false);
+            Vector3 top = Vector3.up * .1f; float uf = injury.woundU, gap = Mathf.Max(.1f, l.length * .3f);
+            tieA = U.Btn("Tie\nabove", root, l.Top(uf + gap) + top, Vector3.one * .06f, new Color(.2f, .4f, 1f), () => OnTie(1), false);
+            tieB = U.Btn("Tie\nbelow", root, l.Top(uf - gap) + top, Vector3.one * .06f, new Color(.2f, .4f, 1f), () => OnTie(2), false);
+            tieX = U.Btn("Tie ON\nbreak", root, l.Top(uf) + top, Vector3.one * .06f, new Color(.8f, .2f, .2f), () => OnTie(3), false);
             Advance(); return true;
         }
 
