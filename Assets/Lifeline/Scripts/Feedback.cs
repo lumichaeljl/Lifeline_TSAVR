@@ -47,7 +47,9 @@ namespace Lifeline
             blip.localScale = Vector3.Lerp(blip.localScale, Vector3.one * .06f, Time.deltaTime * 8f);
             if (!showScreen) return;
             hr.text = Mathf.RoundToInt(bpm).ToString();
-            blood.text = "Blood " + Mathf.RoundToInt(frac * 100f) + "%";
+            float loss = 0f, worst = 0f; foreach (var i in Game.I.injuries) { loss += i.bleedRate; worst += i.baseBleed; }
+            blood.text = "Blood " + Mathf.RoundToInt(frac * 100f) + "%   " + (worst <= 0f ? "" : loss < worst * .05f ? Look.Hex(Look.Good, "bleeding stopped")
+                : loss < worst * .5f ? Look.Hex(Look.Warn, "bleeding slowly") : Look.Hex(Look.Bad, "bleeding fast"));
             bar.localScale = new Vector3(BarW * frac, .03f, .01f);
             bar.localPosition = new Vector3(-BarW / 2f * (1f - frac), -.175f, -.034f);
         }
@@ -57,6 +59,34 @@ namespace Lifeline
             blip.localScale = Vector3.one * .12f;
             if (showScreen) audioSrc.Play();
             if (Game.Patient != null) Game.Patient.Pulse();
+        }
+    }
+
+    // A simple phone. Pick it up and hold it to your ear to call 911.
+    public class Phone : MonoBehaviour
+    {
+        const float EarReach = .25f;
+        UnityEngine.XR.Interaction.Toolkit.Interactables.XRGrabInteractable grab; TextMeshPro screen;
+
+        public static GameObject Build(Transform parent, Vector3 pos)
+        {
+            var g = Look.Box("Phone", parent, pos, new Vector3(.085f, .17f, .014f), new Color(.08f, .08f, .10f), true);
+            g.transform.localRotation = Quaternion.Euler(90, 0, 0);   // lying on the table, screen up
+            Look.Box("Screen", g.transform, new Vector3(0, .004f, -.0075f), new Vector3(.075f, .145f, .002f), Look.Danger);
+            var p = g.AddComponent<Phone>();
+            p.screen = U.Text("Words", g.transform, new Vector3(0, .004f, -.0095f), "", .026f, Look.Text, .072f);
+            U.MakeGrabbable(g, _ => false);   // always goes back to the table
+            p.grab = g.GetComponent<UnityEngine.XR.Interaction.Toolkit.Interactables.XRGrabInteractable>();
+            U.Tag(parent, pos + Vector3.up * .1f, "Phone", .04f).gameObject.AddComponent<NameTag>().tool = g;
+            return g;
+        }
+
+        void Update()
+        {
+            screen.text = Game.Called ? "<b>911</b>\n<size=60%>Help is\non the way</size>" : "<b>911</b>\n<size=60%>Hold to\nyour ear</size>";
+            var head = Camera.main;
+            if (grab.isSelected && !Game.Called && head != null && (transform.position - head.transform.position).magnitude < EarReach)
+            { Hands.Buzz(grab, .5f, .15f); Game.PressPhone(); }
         }
     }
 }

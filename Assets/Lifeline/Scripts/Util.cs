@@ -1,7 +1,9 @@
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
+using UnityEngine.XR.Interaction.Toolkit.Inputs.Haptics;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
 
 // Lifeline greybox: small helpers for building shapes, text and buttons from code.
 namespace Lifeline
@@ -16,14 +18,15 @@ namespace Lifeline
         }
     }
 
-    // Keeps a tool's name floating above it, and hides the name once the tool is used.
+    // Keeps a tool's name floating above it, and hides the name while it is held or once it is used.
     public class NameTag : MonoBehaviour
     {
-        public GameObject tool; Renderer r;
+        public GameObject tool; Renderer r; XRGrabInteractable grab;
         void Awake() { r = GetComponent<Renderer>(); }
+        void Start() { if (tool != null) grab = tool.GetComponent<XRGrabInteractable>(); }
         void LateUpdate()
         {
-            r.enabled = tool != null && tool.activeInHierarchy;
+            r.enabled = tool != null && tool.activeInHierarchy && !(grab != null && grab.isSelected);
             if (r.enabled) transform.position = tool.transform.position + Vector3.up * .08f;
         }
     }
@@ -83,6 +86,89 @@ namespace Lifeline
         }
     }
 
+    // The player's hands (controllers or tracked hands).
+    public static class Hands
+    {
+        static NearFarInteractor[] all = new NearFarInteractor[0];
+        public static void Find(GameObject rig) { all = rig.GetComponentsInChildren<NearFarInteractor>(true); }
+
+        public static IEnumerable<NearFarInteractor> Active { get { foreach (var h in all) if (h != null && h.isActiveAndEnabled) yield return h; } }
+
+        public static bool Near(Vector3 p, float reach)
+        {
+            foreach (var h in Active) if ((h.transform.position - p).magnitude < reach) return true;
+            return false;
+        }
+
+        // The point holding this object, or null when nobody holds it.
+        public static Transform Holding(XRBaseInteractable i) { return i != null && i.isSelected ? i.interactorsSelecting[0].GetAttachTransform(i) : null; }
+
+        public static void Buzz(Component hand, float strength, float seconds)
+        {
+            var p = hand == null ? null : hand.GetComponentInParent<HapticImpulsePlayer>();
+            if (p != null) p.SendHapticImpulse(strength, seconds);
+        }
+        public static void Buzz(XRBaseInteractable held, float strength, float seconds) { if (held.isSelected) Buzz(held.interactorsSelecting[0] as Component, strength, seconds); }
+    }
+
+    // A strip of cloth you grab and pull tight.
+    // max = 0: done as soon as it is pulled far enough. max > 0: let go while it is snug; past max is too tight.
+    public class PullTab : MonoBehaviour
+    {
+        const float Rest = .11f;
+        float need, max; System.Action done, tooTight; XRSimpleInteractable si; Transform cloth; TextMeshPro label; Vector3 dir;
+        float start = -1f, pulled, clicked; bool failed, over;
+
+        public static PullTab Make(Transform parent, Vector3 anchor, Vector3 dir, Color c, float need, float max, System.Action done, System.Action tooTight = null)
+        {
+            var g = new GameObject("Pull tab"); g.transform.SetParent(parent, false); g.transform.position = anchor;
+            var box = g.AddComponent<BoxCollider>(); box.center = dir * Rest; box.size = Vector3.one * .08f;
+            var p = g.AddComponent<PullTab>(); p.si = g.AddComponent<XRSimpleInteractable>();
+            p.need = need; p.max = max; p.done = done; p.tooTight = tooTight; p.dir = dir;
+            p.cloth = U.Prim(PrimitiveType.Cube, "Cloth", g.transform, Vector3.zero, Vector3.one, c, false).transform;
+            p.label = U.Tag(g.transform, Vector3.zero, "Pull", .032f);
+            p.Shape(anchor + dir * Rest); return p;
+        }
+
+        void Shape(Vector3 tip)
+        {
+            var a = transform.position; var d = tip - a; if (d.sqrMagnitude < .0001f) return;
+            cloth.position = (a + tip) / 2f; cloth.rotation = Quaternion.LookRotation(d); cloth.localScale = new Vector3(.03f, .008f, d.magnitude);
+            label.transform.position = tip + Vector3.up * .06f;
+        }
+
+        // Pulled this many metres so far. False once the pull is over.
+        public bool Pull(float metres)
+        {
+            if (failed) return false;
+            pulled = Mathf.Max(0f, metres);
+            if (Mathf.Abs(pulled - clicked) > .02f) { clicked = pulled; Hands.Buzz(si, .15f + pulled, .02f); }
+            if (max > 0f && pulled > max) { failed = true; Hands.Buzz(si, .9f, .25f); if (tooTight != null) tooTight(); return false; }
+            if (max <= 0f && pulled >= need) { Finish(); return false; }
+            label.text = max > 0f && pulled >= need ? "Snug! Let go" : "Pull";
+            return true;
+        }
+
+        public void LetGo()
+        {
+            if (!failed && max > 0f && pulled >= need) { Finish(); return; }
+            start = -1f; pulled = clicked = 0f; failed = false; label.text = "Pull"; Shape(transform.position + dir * Rest);
+        }
+
+        // Hidden now, but only removed once the hand lets go.
+        void Finish() { Hands.Buzz(si, .7f, .12f); over = true; cloth.gameObject.SetActive(false); label.gameObject.SetActive(false); done(); }
+
+        void Update()
+        {
+            var hand = Hands.Holding(si);
+            if (over) { if (hand == null) Destroy(gameObject); return; }
+            if (hand == null) { if (start >= 0f) LetGo(); return; }
+            float far = (hand.position - transform.position).magnitude;
+            if (start < 0f) start = far;
+            if (Pull(far - start)) Shape(hand.position); else if (failed && !over) Shape(transform.position + dir * Rest);
+        }
+    }
+
     public static class U
     {
         static readonly Dictionary<Color, Material> mats = new Dictionary<Color, Material>();
@@ -122,18 +208,23 @@ namespace Lifeline
             t.rectTransform.sizeDelta = new Vector2(t.rectTransform.sizeDelta.x, height); return t;
         }
 
-        // A pressable rounded box. Works with a controller ray, a poke, or the desktop simulator.
-        // big = label on the front. small = floating label that turns toward you.
-        public static GameObject Btn(string label, Transform parent, Vector3 worldPos, Vector3 size, Color c, System.Action onPress, bool big = true)
+        // A pressable rounded box with its label on the front. Works with a controller ray, a poke, or the desktop simulator.
+        public static GameObject Btn(string label, Transform parent, Vector3 worldPos, Vector3 size, Color c, System.Action onPress)
         {
             var root = new GameObject("Btn " + label); root.transform.SetParent(parent, false); root.transform.position = worldPos;
             var box = Look.Box("Box", root.transform, Vector3.zero, size, c, true);
             var si = root.AddComponent<XRSimpleInteractable>();
             si.selectEntered.AddListener(_ => onPress());
-            var text = big ? Fit(Text("Label", root.transform, new Vector3(0, 0, -size.z / 2f - 0.003f), label, Mathf.Min(.085f, size.y * .4f), Look.Text, size.x * .88f), size.y * .85f, .03f)
-                           : Tag(root.transform, new Vector3(0, size.y / 2f + 0.045f, 0), label, .032f);
+            var text = Fit(Text("Label", root.transform, new Vector3(0, 0, -size.z / 2f - 0.003f), label, Mathf.Min(.085f, size.y * .4f), Look.Text, size.x * .88f), size.y * .85f, .03f);
             root.AddComponent<Pressable>().Init(box.transform, text.transform, size);
             return root;
+        }
+
+        // An invisible touch box you can grab in place, for parts made of simple shapes.
+        public static XRSimpleInteractable Part(string name, Transform parent, Vector3 worldPos, Vector3 size)
+        {
+            var g = new GameObject(name); g.transform.SetParent(parent, false); g.transform.position = worldPos;
+            g.AddComponent<BoxCollider>().size = size; return g.AddComponent<XRSimpleInteractable>();
         }
 
         // A small floating label with a dark outline, readable in front of anything.

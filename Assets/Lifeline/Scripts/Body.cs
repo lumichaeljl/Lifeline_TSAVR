@@ -26,7 +26,9 @@ namespace Lifeline
         public float Radius(float u) => Mathf.Lerp(farRadius, nearRadius, u / length);
         // The point on the skin facing the ceiling.
         public Vector3 Top(float u) => At(u) + Vector3.up * Radius(u);
-        // Rotation for a flat object (pad, board) lying along the limb.
+        // Sideways, toward the player.
+        public Vector3 Side { get { var s = Vector3.Cross(Axis, Vector3.up).normalized; return s.z > 0f ? -s : s; } }
+        // Rotation for a flat object lying along the limb.
         public Quaternion Flat => Quaternion.LookRotation(Vector3.Cross(Axis, Vector3.up), Vector3.up);
         public string Name => group + (isLower ? (isArm ? " forearm" : " shin") : (isArm ? " upper arm" : " thigh"));
     }
@@ -39,6 +41,7 @@ namespace Lifeline
 
         static readonly Color Grey = new Color(.8f, .8f, .8f);
         static readonly Color Joint = new Color(1f, .55f, .1f);
+        MeshCollider skin;   // the real body shape, switched on only while painting circles
 
         // Turns a point on the standing model (x = side, y = toward the back, z = height above the feet)
         // into a point on the lying patient. Every number in Build was measured on Resources/Patient.fbx.
@@ -74,6 +77,14 @@ namespace Lifeline
             var touch = go.AddComponent<XRSimpleInteractable>();
             touch.hoverEntered.AddListener(a => p.touching.Add(a.interactorObject));
             touch.hoverExited.AddListener(a => p.touching.Remove(a.interactorObject));
+            // Added last, so the touch shapes above never include it.
+            p.skin = body.GetComponentInChildren<MeshFilter>().gameObject.AddComponent<MeshCollider>(); p.skin.enabled = false;
+            // orange circles = joints. Elbows and knees belong to the lower limb so they are only made once.
+            foreach (var l in p.limbs)
+            {
+                p.Circle("Joint", l, l.length, .026f, Joint);
+                if (l.isLower) p.Circle("Joint", l, l.isArm ? 0f : .025f, .024f, Joint);   // just above the ankle, clear of the foot
+            }
             return p;
         }
 
@@ -91,10 +102,6 @@ namespace Lifeline
             l.nearRadius = nearRadius; l.farRadius = farRadius;
             var c = g.AddComponent<CapsuleCollider>(); c.radius = (nearRadius + farRadius) / 2f; c.height = l.length + c.radius;
             limbs.Add(l);
-            // orange balls = joints, sitting on the skin. Elbows and knees belong to the lower limb so they are only made once.
-            if (!lower) U.Prim(PrimitiveType.Sphere, "Joint", root, near + Vector3.up * nearRadius, Vector3.one * .05f, Joint, false);
-            else foreach (float u in new[] { 0f, l.length })
-                U.Prim(PrimitiveType.Sphere, "Joint", root, root.InverseTransformPoint(l.Top(u)), Vector3.one * .05f, Joint, false);
         }
 
         public Limb Find(string group, bool lower)
@@ -103,14 +110,49 @@ namespace Lifeline
             return null;
         }
 
-        // A small ball showing where an injury is.
-        public GameObject Marker(Vector3 world, Color c, float size = .08f)
+        // A flat circle painted on the skin. Every point is found by looking from outside toward "inside", a spot
+        // in the middle of that body part, so the circle wraps around it. curve = how thick the part is there.
+        GameObject Circle(string name, Vector3 inside, float curve, float radius, Color c, Vector3? into = null)
         {
-            return U.Prim(PrimitiveType.Sphere, "Wound", transform, transform.InverseTransformPoint(world), Vector3.one * size, c, false);
+            const int rings = 3, seg = 20;
+            Vector3 d = (into ?? Vector3.down).normalized, side = Vector3.Cross(d, Vector3.right).normalized, fwd = Vector3.Cross(side, d);
+            skin.enabled = true; Physics.SyncTransforms();
+            float lift = .003f + circles.Count * .0001f;   // newer circles sit on top of older ones
+            Vector3 On(Vector3 sideways, float dist)
+            {
+                float a = dist / curve; Vector3 o = sideways * Mathf.Sin(a) - d * Mathf.Cos(a);
+                // A hit much further out is a different part (the foot sticking up past the ankle), so leave it alone.
+                return skin.Raycast(new Ray(inside + o * .3f, -o), out var h, .3f) && (h.point - inside).magnitude < curve * 2.5f ? h.point + h.normal * lift : inside + o * curve;
+            }
+            Vector3 mid = On(side, 0f);
+            var v = new List<Vector3> { Vector3.zero }; var t = new List<int>();
+            for (int r = 1; r <= rings; r++) for (int i = 0; i < seg; i++)
+            {
+                float a = i * 2f * Mathf.PI / seg;
+                v.Add(On(side * Mathf.Cos(a) + fwd * Mathf.Sin(a), radius * r / rings) - mid);
+                int me = (r - 1) * seg + i + 1, next = (r - 1) * seg + (i + 1) % seg + 1;
+                if (r == 1) t.AddRange(new[] { 0, me, next });
+                else t.AddRange(new[] { me - seg, me, next, me - seg, next, next - seg });
+            }
+            skin.enabled = false;
+            var m = new Mesh { name = "Circle" }; m.SetVertices(v); m.SetTriangles(t, 0); m.RecalculateNormals(); m.RecalculateBounds();
+            var g = new GameObject(name); g.transform.position = mid; g.transform.SetParent(transform, true);
+            g.AddComponent<MeshFilter>().sharedMesh = m; var mr = g.AddComponent<MeshRenderer>(); mr.sharedMaterial = U.Mat(c);
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            circles.Add(m); return g;
         }
+        public GameObject Circle(string name, Limb l, float u, float radius, Color c) => Circle(name, l.At(u), l.Radius(u), radius, c);
+        // The wound on the front of the near (-1) or far (+1) shoulder.
+        public GameObject ShoulderWound(int side, Color c) => Circle("Wound", transform.TransformPoint(P(.16f * side, .023f, 1.37f)), .1f, .045f, c);
+        readonly List<Mesh> circles = new List<Mesh>();
+        void OnDestroy() { foreach (var m in circles) Destroy(m); }
 
-        // The front of the shoulder on the near (-1) or far (+1) side.
-        public Vector3 ShoulderPos(int side) => transform.TransformPoint(P(.16f * side, -.077f, 1.37f));
+        // Where to feel for blood flow: the back of the hand or the top of the foot at the end of this limb.
+        public GameObject CheckSpot(Limb l)
+        {
+            return l.isArm ? Circle("CheckSpot", l.Distal - l.Axis * .125f, .03f, .018f, Look.Good)
+                           : Circle("CheckSpot", l.Distal + new Vector3(.06f, .10f, 0), .05f, .024f, Look.Good, new Vector3(1f, -.6f, .9f));   // turned toward the player
+        }
 
         public float DistanceToBody(Vector3 w)
         {

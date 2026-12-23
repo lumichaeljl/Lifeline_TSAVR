@@ -35,7 +35,14 @@ namespace Lifeline
         public float twistHelp = 3f;              // the rod turns this many times further than your wrist
 
         [Header("Packing")]
+        public float pressGoodCm = 4f;            // push the gauze down at least this far
+        public float pressTooDeepCm = 11f;        // the gauze is 8 cm tall, so this is your hand going through the body
         public float packHoldSeconds = 15f;       // real life: at least 3 minutes. Shortened for the game.
+
+        [Header("Splint")]
+        public float tieSnugCm = 8f;              // pull a tie this far, then let go
+        public float tieTooTightCm = 22f;
+        public float checkSeconds = 2f;           // how long to feel the fingers or toes
 
         [Header("Certification")]
         public float certTimeLimit = 240f;
@@ -51,7 +58,7 @@ namespace Lifeline
         public string site;            // words shown to the player, e.g. "far upper arm"
         public Limb limb;              // limb it sits on (null for the shoulder wound)
         public float woundU;           // metres from the distal end of the limb
-        public GameObject marker;      // the red/blue ball on the body
+        public GameObject marker;      // the red/blue circle on the body
         public float baseBleed;        // blood lost per second when untreated
         public float bleedRate;        // blood lost per second right now
         public bool treated;           // bleeding stopped / problem solved

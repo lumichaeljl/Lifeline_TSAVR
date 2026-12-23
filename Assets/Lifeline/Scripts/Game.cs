@@ -52,6 +52,7 @@ namespace Lifeline
             I = this;
             // Hide the template's "Move / Turn / Grab" labels before they detach from the controllers.
             rig = GameObject.Find("XR Origin Hands (XR Rig)"); if (rig == null) return;
+            Hands.Find(rig);
             foreach (var t in rig.GetComponentsInChildren<Transform>(true))
             {
                 if (t.name.StartsWith("Affordance Callouts")) t.gameObject.SetActive(false);
@@ -235,8 +236,7 @@ namespace Lifeline
                 U.Prim(PrimitiveType.Cube, "PhoneTable", stage, new Vector3(.75f, .425f, .18f), new Vector3(.6f, .85f, .36f), table);
             }
             Patient = Patient.Build(stage, new Vector3(-.5f, .83f, z));
-            PhoneObj = U.Btn("", stage, crash ? new Vector3(1.4f, .91f, .55f) : new Vector3(.75f, .91f, .18f), new Vector3(.34f, .13f, .24f), Look.Danger, PressPhone, false);
-            PhoneObj.name = "Btn CALL 911"; U.Tag(PhoneObj.transform, new Vector3(0, .13f, 0), "<b>CALL 911</b>", .07f);
+            PhoneObj = Phone.Build(stage, crash ? new Vector3(1.4f, .86f, .55f) : new Vector3(.65f, .86f, .18f));
             monitor = HeartBeat.Build(stage, new Vector3(1.32f, 1.62f, 1.5f));
             Panel(1.88f, 1.7f, .5f);
             hudTitle = Label("", -.3f, 2.06f, .05f, Look.Dim, 1f, TextAlignmentOptions.Left);
@@ -271,6 +271,8 @@ namespace Lifeline
             return new SplintProc();
         }
 
+        static readonly Color Wound = new Color(.75f, .04f, .06f);
+
         Injury MakeInjury(InjuryKind k, string avoidGroup)
         {
             var T = Tunables.I; var inj = new Injury { kind = k };
@@ -280,20 +282,20 @@ namespace Lifeline
                 var uppers = Patient.limbs.FindAll(l => !l.isLower && (!near || l.group.StartsWith("near")));
                 var l = uppers[Random.Range(0, uppers.Count)];
                 inj.limb = l; inj.woundU = l.isArm ? Random.Range(.06f, .10f) : Random.Range(.10f, .22f); inj.site = l.Name; inj.baseBleed = T.tourniquetBleed;
-                inj.marker = Patient.Marker(l.Top(inj.woundU), Color.red, .06f);
+                inj.marker = Patient.Circle("Wound", l, inj.woundU, .03f, Wound);
             }
             else if (k == InjuryKind.Packing)
             {
                 int side = near || Random.value < .5f ? -1 : 1;
                 inj.site = (side < 0 ? "near" : "far") + " shoulder"; inj.baseBleed = T.packingBleed;
-                inj.marker = Patient.Marker(Patient.ShoulderPos(side), Color.red, .1f);
+                inj.marker = Patient.ShoulderWound(side, Wound);
             }
             else
             {
                 var lowers = Patient.limbs.FindAll(l => l.isLower && l.group != avoidGroup && (!near || l.group.StartsWith("near")));
                 var l = lowers[Random.Range(0, lowers.Count)];
                 inj.limb = l; inj.woundU = l.length / 2f; inj.site = l.Name;
-                inj.marker = Patient.Marker(l.Top(inj.woundU), new Color(.2f, .4f, 1f), .06f);
+                inj.marker = Patient.Circle("Wound", l, inj.woundU, .03f, new Color(.2f, .4f, 1f));
             }
             return inj;
         }
@@ -486,7 +488,8 @@ namespace Lifeline
             if (!running) return;
 
             float d = Time.deltaTime;
-            foreach (var p in procs) p.Tick(d);
+            // A step can finish by itself here and end the run, which clears the list.
+            int run = token; foreach (var p in procs.ToArray()) { p.Tick(d); if (run != token) return; }
             Blood.Tick(d, injuries, mode == Mode.Training ? Tunables.I.trainingBleedScale : 1f);
             if (mode == Mode.Training) Blood.volume = Mathf.Max(Blood.volume, 25f);   // training never kills
             else if (Blood.Dead) { EndCert("The patient lost too much blood."); return; }
