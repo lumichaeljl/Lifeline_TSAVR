@@ -16,9 +16,22 @@ namespace Lifeline
         }
     }
 
-    // Makes an object flash yellow. Used for hints in Training.
+    // Keeps a tool's name floating above it, and hides the name once the tool is used.
+    public class NameTag : MonoBehaviour
+    {
+        public GameObject tool; Renderer r;
+        void Awake() { r = GetComponent<Renderer>(); }
+        void LateUpdate()
+        {
+            r.enabled = tool != null && tool.activeInHierarchy;
+            if (r.enabled) transform.position = tool.transform.position + Vector3.up * .08f;
+        }
+    }
+
+    // Makes an object glow softly. Used for hints in Training.
     public class Pulse : MonoBehaviour
     {
+        static readonly Color Glow = new Color(1f, .82f, .25f);
         Renderer[] rs; Color[] orig;
         void OnEnable()
         {
@@ -29,8 +42,8 @@ namespace Lifeline
         }
         void Update()
         {
-            float k = 0.5f + 0.5f * Mathf.Sin(Time.time * 6f);
-            for (int i = 0; i < rs.Length; i++) if (rs[i] != null) rs[i].material.color = Color.Lerp(orig[i], Color.yellow, k);
+            float k = Mathf.SmoothStep(0, 1, .5f - .5f * Mathf.Cos(Time.time * 2.8f));   // lingers on each color, so it never looks muddy
+            for (int i = 0; i < rs.Length; i++) if (rs[i] != null) rs[i].material.color = Color.Lerp(orig[i], Glow, k);
         }
         void OnDisable()
         {
@@ -53,11 +66,11 @@ namespace Lifeline
             grab = gameObject.AddComponent<XRGrabInteractable>();
             grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
             grab.throwOnDetach = false;
-            grab.selectEntered.AddListener(_ => returnAt = -1f);
+            grab.selectEntered.AddListener(_ => { returnAt = -1f; var s = GetComponent<Slide>(); if (s != null) Destroy(s); });
             grab.selectExited.AddListener(_ =>
             {
                 if (onRelease != null && onRelease(transform)) return;
-                returnAt = Time.time + 1.5f;
+                returnAt = Time.time + .6f;
             });
         }
 
@@ -65,7 +78,7 @@ namespace Lifeline
         {
             if (returnAt > 0f && Time.time > returnAt && grab != null && !grab.isSelected)
             {
-                transform.SetPositionAndRotation(homePos, homeRot); returnAt = -1f;
+                Slide.To(gameObject, homePos, homeRot, .4f); returnAt = -1f;
             }
         }
     }
@@ -79,7 +92,7 @@ namespace Lifeline
             if (mats.TryGetValue(c, out var m) && m != null) return m;
             // NOTE: for a phone build, add this shader to Project Settings > Graphics > Always Included Shaders.
             var sh = Shader.Find("Universal Render Pipeline/Lit");
-            m = new Material(sh); m.color = c; mats[c] = m; return m;
+            m = new Material(sh); m.color = c; m.SetFloat("_Smoothness", .15f); mats[c] = m; return m;
         }
 
         public static GameObject Prim(PrimitiveType t, string name, Transform parent, Vector3 localPos, Vector3 scale, Color c, bool collider = true)
@@ -92,28 +105,46 @@ namespace Lifeline
         }
 
         // World-space text. "meters" is roughly the letter height. TMP 3D text is readable from the -Z side.
-        public static TextMeshPro Text(string name, Transform parent, Vector3 localPos, string s, float meters, Color c, float width = 1f, bool face = false)
+        public static TextMeshPro Text(string name, Transform parent, Vector3 localPos, string s, float meters, Color c, float width = 1f, bool face = false, TextAlignmentOptions align = TextAlignmentOptions.Center)
         {
             var go = new GameObject(name); go.transform.SetParent(parent, false); go.transform.localPosition = localPos;
             var t = go.AddComponent<TextMeshPro>();
-            t.text = s; t.fontSize = meters * 10f; t.color = c; t.alignment = TextAlignmentOptions.Center;
+            t.text = s; t.fontSize = meters * 10f; t.color = c; t.alignment = align;
             t.textWrappingMode = TextWrappingModes.Normal; t.rectTransform.sizeDelta = new Vector2(width, 1f);
             if (face) go.AddComponent<FaceCamera>();
             return t;
         }
 
-        // A pressable box. Works with a controller ray, a poke, or the desktop simulator.
+        // Lets text shrink (down to "min") so it always fits inside a box of this height.
+        public static TextMeshPro Fit(TextMeshPro t, float height, float min)
+        {
+            t.fontSizeMax = t.fontSize; t.fontSizeMin = min * 10f; t.enableAutoSizing = true;
+            t.rectTransform.sizeDelta = new Vector2(t.rectTransform.sizeDelta.x, height); return t;
+        }
+
+        // A pressable rounded box. Works with a controller ray, a poke, or the desktop simulator.
         // big = label on the front. small = floating label that turns toward you.
         public static GameObject Btn(string label, Transform parent, Vector3 worldPos, Vector3 size, Color c, System.Action onPress, bool big = true)
         {
             var root = new GameObject("Btn " + label); root.transform.SetParent(parent, false); root.transform.position = worldPos;
-            Prim(PrimitiveType.Cube, "Box", root.transform, Vector3.zero, size, c);
+            var box = Look.Box("Box", root.transform, Vector3.zero, size, c, true);
             var si = root.AddComponent<XRSimpleInteractable>();
             si.selectEntered.AddListener(_ => onPress());
-            if (big) Text("Label", root.transform, new Vector3(0, 0, -size.z / 2f - 0.003f), label, size.y * 0.45f, Color.white, size.x);
-            else Text("Tag", root.transform, new Vector3(0, size.y / 2f + 0.05f, 0), label, 0.04f, Color.white, 0.5f, true);
+            var text = big ? Fit(Text("Label", root.transform, new Vector3(0, 0, -size.z / 2f - 0.003f), label, Mathf.Min(.085f, size.y * .4f), Look.Text, size.x * .88f), size.y * .85f, .03f)
+                           : Tag(root.transform, new Vector3(0, size.y / 2f + 0.045f, 0), label, .032f);
+            root.AddComponent<Pressable>().Init(box.transform, text.transform, size);
             return root;
         }
+
+        // A small floating label with a dark outline, readable in front of anything.
+        public static TextMeshPro Tag(Transform parent, Vector3 localPos, string s, float meters = .04f)
+        {
+            var t = Text("Tag", parent, localPos, s, meters, Look.Text, .5f, true);
+            if (outline == null) outline = Resources.Load<Material>("Fonts & Materials/LiberationSans SDF - Outline");
+            if (outline != null) t.fontSharedMaterial = outline;
+            return t;
+        }
+        static Material outline;
 
         public static Grabbable MakeGrabbable(GameObject g, System.Func<Transform, bool> onRelease)
         {

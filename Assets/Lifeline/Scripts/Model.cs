@@ -32,6 +32,7 @@ namespace Lifeline
         public float toleranceCm = 1.5f;
         public float jointMarginCm = 4f;          // this close to a joint counts as "over a joint"
         public float turnsToStop = 3f;
+        public float twistHelp = 3f;              // the rod turns this many times further than your wrist
 
         [Header("Packing")]
         public float packHoldSeconds = 15f;       // real life: at least 3 minutes. Shortened for the game.

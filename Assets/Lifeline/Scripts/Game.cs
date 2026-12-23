@@ -35,11 +35,11 @@ namespace Lifeline
         public string lastResults = "";
 
         int lesson; int token; bool running; bool priorityFlag;
-        Transform stage; HeartBeat monitor; TextMeshPro hud, msg; string msgText; float msgUntil, hudTimer;
+        Transform stage, stretcher; HeartBeat monitor; TextMeshPro hudTitle, hudStep, hudCount, toast; GameObject toastBox; float toastUntil, hudTimer;
         readonly List<GameObject> hinted = new List<GameObject>();
         readonly Dictionary<InjuryKind, float> trainTime = new Dictionary<InjuryKind, float>();
-        InputAction skip; float cutStart, cutLength; TextMeshPro subtitle;
-        static readonly Color Sky = new Color(.35f, .45f, .65f), Void = new Color(.08f, .06f, .12f);
+        InputAction skip; float cutStart, cutLength; GameObject[] subtitles; GameObject rig; TeleportationArea floor;
+        readonly List<GameObject> walking = new List<GameObject>();   // the rig parts that move the player
 
         static readonly InjuryKind[] AllKinds = { InjuryKind.Tourniquet, InjuryKind.Packing, InjuryKind.Splint };
         static readonly string[] KindName = { "Tourniquet", "Wound packing", "Splint" };
@@ -47,7 +47,17 @@ namespace Lifeline
         readonly bool[] sel = { true, true, true };
 
         // ---------------------------------------------------------------- setup
-        void Awake() { I = this; }
+        void Awake()
+        {
+            I = this;
+            // Hide the template's "Move / Turn / Grab" labels before they detach from the controllers.
+            rig = GameObject.Find("XR Origin Hands (XR Rig)"); if (rig == null) return;
+            foreach (var t in rig.GetComponentsInChildren<Transform>(true))
+            {
+                if (t.name.StartsWith("Affordance Callouts")) t.gameObject.SetActive(false);
+                if (t.parent != null && t.parent.name == "Locomotion" && (t.name == "Move" || t.name == "Jump")) walking.Add(t.gameObject);
+            }
+        }
 
         void Start()
         {
@@ -61,15 +71,13 @@ namespace Lifeline
             foreach (var n in new[] { "Interactables", "UI", "Environment", "Teleport Area Setup", "Cube" })
             { var g = GameObject.Find(n); if (g != null) g.SetActive(false); }
 
-            // Put the player at the start spot, facing the patient (+Z).
-            var rig = GameObject.Find("XR Origin Hands (XR Rig)");
-            if (rig != null) rig.transform.SetPositionAndRotation(new Vector3(0, 0, .1f), Quaternion.identity);
+            Look.Setup(); ToStart();
 
             // Ground: solid (the rig has gravity) and teleportable.
-            var ground = U.Prim(PrimitiveType.Cube, "Ground", null, new Vector3(0, -.5f, 0), new Vector3(30, 1, 30), new Color(.25f, .25f, .28f));
-            var ta = ground.AddComponent<TeleportationArea>();
+            var ground = U.Prim(PrimitiveType.Cube, "Ground", null, new Vector3(0, -.5f, 0), new Vector3(60, 1, 60), new Color(.34f, .32f, .44f));
+            floor = ground.AddComponent<TeleportationArea>();
             int layers = InteractionLayerMask.GetMask("Teleport");
-            if (layers != 0) ta.interactionLayers = layers;
+            if (layers != 0) floor.interactionLayers = layers;
 
             var cam = Camera.main;
             if (cam != null) cam.clearFlags = CameraClearFlags.SolidColor;
@@ -83,57 +91,82 @@ namespace Lifeline
             skip.Enable();
         }
 
-        void SetBackdrop(bool crash)
+        // Puts the player's head over the start spot, facing the patient (+Z), wherever they stand in their room.
+        void ToStart()
         {
-            if (Camera.main != null) Camera.main.backgroundColor = crash ? Sky : Void;
+            if (rig == null) return;
+            var spot = new Vector3(0, 0, .1f); rig.transform.SetPositionAndRotation(spot, Quaternion.identity);
+            if (Camera.main == null) return;
+            var off = Camera.main.transform.position - spot; off.y = 0; rig.transform.position = spot - off;
         }
+
+        void CanWalk(bool on) { foreach (var g in walking) g.SetActive(on); if (floor != null) floor.enabled = on; }
 
         // ---------------------------------------------------------------- stage helpers
         void ClearStage()
         {
             token++;
-            running = false; inCutscene = false;
+            running = false; inCutscene = false; CanWalk(true); Look.Mood(1f);
             foreach (var p in procs) p.Cleanup();
             procs.Clear(); injuries.Clear(); hinted.Clear();
             if (stage != null) Destroy(stage.gameObject);
             stage = new GameObject("Stage").transform;
-            Patient = null; Blood = null; PhoneObj = null; monitor = null; hud = null; msg = null;
+            Patient = null; Blood = null; PhoneObj = null; monitor = null; hudTitle = hudStep = hudCount = toast = null; toastBox = null; toastUntil = 0f;
             mode = Mode.None;
         }
 
-        TextMeshPro Label(string s, Vector3 pos, float h, float w = 2.2f) { return U.Text("Text", stage, pos, s, h, Color.white, w); }
+        // Menus are a dark rounded panel with text and buttons just in front of it.
+        const float PanelZ = 1.85f, TextZ = 1.82f, ButtonZ = 1.79f;
 
-        void Button(string s, Vector3 pos, Vector3 size, Color c, System.Action a) { U.Btn(s, stage, pos, size, c, a); }
+        void Panel(float y, float w, float h) { Look.Box("Panel", stage, new Vector3(0, y, PanelZ), new Vector3(w, h, .04f), Look.Panel); }
+
+        TextMeshPro Label(string s, float x, float y, float size, Color c, float w = 2f, TextAlignmentOptions align = TextAlignmentOptions.Center)
+        { return U.Text("Text", stage, new Vector3(x, y, TextZ), s, size, c, w, false, align); }
+
+        GameObject Button(string s, float x, float y, float w, float h, Color c, System.Action a)
+        {
+            Pressable p = null;
+            p = U.Btn(s, stage, new Vector3(x, y, ButtonZ), new Vector3(w, h, .06f), c, () => p.After(a)).GetComponent<Pressable>();
+            return p.gameObject;
+        }
 
         // ---------------------------------------------------------------- menu
         public void ShowMenu()
         {
-            ClearStage(); SetBackdrop(false); stageName = "MENU";
-            Label("LIFELINE", new Vector3(0, 2.2f, 1.8f), .25f);
-            Label("First-aid training sim (greybox)", new Vector3(0, 1.85f, 1.8f), .07f);
-            Button("DEMO\n(tourniquet)", new Vector3(-.55f, 1.35f, 1.6f), new Vector3(.9f, .4f, .08f), new Color(.2f, .5f, .9f), () => StartRun(true));
-            Button("FULL SIMULATION", new Vector3(.55f, 1.35f, 1.6f), new Vector3(.9f, .4f, .08f), new Color(.2f, .7f, .4f), ShowOptions);
+            ClearStage(); stageName = "MENU";
+            Panel(1.55f, 2f, 1.05f);
+            Label("<b>LIFELINE</b>", 0, 1.88f, .22f, Look.Text);
+            Label("First-aid training sim", 0, 1.68f, .06f, Look.Dim);
+            Button("<b>DEMO</b>\n<size=60%>Tourniquet only</size>", -.46f, 1.34f, .84f, .36f, Look.Main, () => StartRun(true));
+            Button("<b>FULL SIMULATION</b>\n<size=60%>Choose your injuries</size>", .46f, 1.34f, .84f, .36f, Look.Main, ShowOptions);
         }
 
         void ShowOptions()
         {
-            ClearStage(); SetBackdrop(false); stageName = "OPTIONS";
-            Label("Pick your injuries", new Vector3(0, 2.2f, 1.8f), .12f);
+            ClearStage(); stageName = "OPTIONS";
+            Panel(1.45f, 1.8f, 1.6f);
+            Label("<b>Pick your injuries</b>", 0, 2.09f, .11f, Look.Text);
+            Renderer start = null;
             for (int i = 0; i < 3; i++)
             {
-                int k = i;
-                Renderer box = null; TextMeshPro txt = null;
+                int k = i; float y = 1.83f - i * .27f;
+                GameObject tick = null; TextMeshPro name = null;
                 System.Action refresh = () =>
                 {
-                    txt.text = (sel[k] ? "[X] " : "[ ] ") + KindName[k] + "  -  " + KindTag[k];
-                    box.material.color = sel[k] ? new Color(.2f, .6f, .3f) : new Color(.35f, .35f, .35f);
+                    tick.SetActive(sel[k]); name.color = sel[k] ? Look.Text : Look.Dim;
+                    if (start != null) start.sharedMaterial = U.Mat(sel[0] || sel[1] || sel[2] ? Look.Main : Look.Second);
                 };
-                var b = U.Btn("", stage, new Vector3(0, 1.8f - i * .38f, 1.6f), new Vector3(1.5f, .3f, .08f), Color.gray, () => { sel[k] = !sel[k]; refresh(); });
-                box = b.transform.Find("Box").GetComponent<Renderer>(); txt = b.GetComponentInChildren<TextMeshPro>();
+                var b = U.Btn("", stage, new Vector3(0, y, ButtonZ), new Vector3(1.6f, .22f, .06f), Look.Row, () => { sel[k] = !sel[k]; refresh(); });
+                var box = b.transform.Find("Box");
+                Look.Box("Check", box, new Vector3(-.68f, 0, -.033f), new Vector3(.11f, .11f, .01f), Look.Second);
+                tick = Look.Box("Tick", box, new Vector3(-.68f, 0, -.04f), new Vector3(.075f, .075f, .01f), Look.Good);
+                name = U.Text("Name", box, new Vector3(-.05f, 0, -.033f), KindName[k], .075f, Look.Text, 1.05f, false, TextAlignmentOptions.Left);
+                U.Text("Level", box, new Vector3(.5f, 0, -.033f), KindTag[k], .055f, Look.Dim, .45f, false, TextAlignmentOptions.Right);
                 refresh();
             }
-            Button("START", new Vector3(.45f, .55f, 1.6f), new Vector3(.7f, .3f, .08f), new Color(.2f, .5f, .9f), () => StartRun(false));
-            Button("BACK", new Vector3(-.45f, .55f, 1.6f), new Vector3(.7f, .3f, .08f), new Color(.5f, .2f, .2f), ShowMenu);
+            Button("Back", -.42f, .86f, .76f, .24f, Look.Second, ShowMenu);
+            start = Button("<b>START</b>", .42f, .86f, .76f, .24f, Look.Main, () => StartRun(false)).transform.Find("Box").GetComponent<Renderer>();
+            if (!sel[0] && !sel[1] && !sel[2]) start.sharedMaterial = U.Mat(Look.Second);
         }
 
         // ---------------------------------------------------------------- run start + cutscene
@@ -149,10 +182,22 @@ namespace Lifeline
         // The crash is an animation in Resources/Cutscene.fbx (it plays by itself). Words are added here.
         void StartCutscene()
         {
-            ClearStage(); SetBackdrop(true); stageName = "CUTSCENE"; inCutscene = true;
+            ClearStage(); Look.Mood(0f); stageName = "CUTSCENE"; inCutscene = true;
+            ToStart(); CanWalk(false);   // the player sits at the cafe table: they can look around and turn, not walk away
             var scene = Instantiate(Resources.Load<GameObject>("Cutscene"), stage);
             cutStart = Time.time; cutLength = scene.GetComponent<Animation>().clip.length;
-            subtitle = Label("", new Vector3(0, 1.75f, 2.2f), .11f, 2.6f);   // above the hands
+            // Every line gets its own dark strip, sized to the words. They sit above the hands.
+            subtitles = new GameObject[Lines.Length];
+            for (int i = 0; i < Lines.Length; i++)
+            {
+                var g = subtitles[i] = new GameObject("Subtitle"); g.transform.SetParent(stage, false); g.transform.localPosition = new Vector3(0, 1.72f, 2.2f);
+                if (Lines[i].s != "")
+                {
+                    var t = U.Text("Words", g.transform, new Vector3(0, 0, -.015f), Lines[i].s, .09f, Look.Text, 3f);
+                    Look.Box("Strip", g.transform, Vector3.zero, new Vector3(t.GetPreferredValues(Lines[i].s, 3f, 1f).x + .16f, .17f, .02f), Look.Panel);
+                }
+                g.SetActive(false);
+            }
         }
 
         // Start time in seconds and what is said. An empty line clears the text.
@@ -166,9 +211,9 @@ namespace Lifeline
         void TickCutscene()
         {
             float t = Time.time - cutStart;
-            foreach (var l in Lines) if (t >= l.t) subtitle.text = l.s;
+            for (int i = 0; i < Lines.Length; i++) subtitles[i].SetActive(t >= Lines[i].t && (i + 1 == Lines.Length || t < Lines[i + 1].t));
             // The sky darkens into the void while the city shrinks away.
-            if (Camera.main != null) Camera.main.backgroundColor = Color.Lerp(Sky, Void, (t - 16.5f) / 3f);
+            Look.Mood((t - 16.5f) / 3f);
             if (skip.WasPressedThisFrame() || t > cutLength) SkipCutscene();
         }
 
@@ -177,31 +222,45 @@ namespace Lifeline
         // ---------------------------------------------------------------- scene building
         void BuildWorkspace(bool crash)
         {
-            SetBackdrop(crash);
-            if (crash)
-            {
-                U.Prim(PrimitiveType.Cube, "Limo", stage, new Vector3(3f, .5f, 4.5f), new Vector3(4f, 1f, 1.6f), new Color(.05f, .05f, .05f)).transform.rotation = Quaternion.Euler(0, 20, 0);
-                U.Prim(PrimitiveType.Cube, "GreenCar", stage, new Vector3(-2.2f, .5f, 4.6f), new Vector3(1.6f, 1f, 3.5f), new Color(.2f, .8f, .3f)).transform.rotation = Quaternion.Euler(0, -25, 0);
-                U.Prim(PrimitiveType.Cylinder, "CafeTable", stage, new Vector3(-3.5f, .4f, 2.2f), new Vector3(1f, .4f, 1f), new Color(.6f, .4f, .2f));
-                U.Text("Sign", stage, new Vector3(-3.5f, 1.4f, 2.2f), "CAFE", .3f, Color.white, 2f);
-            }
+            Look.Mood(crash ? 0f : 1f);
+            if (crash) CrashStreet(); else Look.Guide(stage);
+            // Training: the patient is right in front of you, with the tools on your left and the phone on your right.
+            // Certification: a tool table sits in between and you walk around.
+            float z = crash ? 1.15f : .79f; var table = new Color(.24f, .26f, .36f);
+            stretcher = U.Prim(PrimitiveType.Cube, "Stretcher", stage, new Vector3(.1f, .4f, z), new Vector3(2.3f, .7f, .78f), new Color(.45f, .48f, .56f)).transform;
+            if (crash) U.Prim(PrimitiveType.Cube, "ToolTable", stage, new Vector3(0, .425f, .55f), new Vector3(3.4f, .85f, .4f), table);
             else
             {
-                var gd = U.Prim(PrimitiveType.Capsule, "Guide", stage, new Vector3(-1.4f, .9f, 1.6f), new Vector3(.4f, .9f, .4f), new Color(.6f, .3f, .9f), false);
-                U.Prim(PrimitiveType.Sphere, "GuideHead", stage, new Vector3(-1.4f, 1.95f, 1.6f), Vector3.one * .25f, new Color(.8f, .6f, 1f), false);
-                U.Text("GuideTag", stage, new Vector3(-1.4f, 2.3f, 1.6f), "GUIDE", .08f, Color.white, 1f, true);
+                U.Prim(PrimitiveType.Cube, "ToolTable", stage, new Vector3(-.9f, .425f, .18f), new Vector3(.9f, .85f, .36f), table);
+                U.Prim(PrimitiveType.Cube, "PhoneTable", stage, new Vector3(.75f, .425f, .18f), new Vector3(.6f, .85f, .36f), table);
             }
-            U.Prim(PrimitiveType.Cube, "Stretcher", stage, new Vector3(.1f, .4f, 1.15f), new Vector3(2.3f, .7f, .78f), new Color(.4f, .4f, .45f));
-            U.Prim(PrimitiveType.Cube, "ToolTable", stage, new Vector3(0, .425f, .55f), new Vector3(3.4f, .85f, .4f), new Color(.45f, .3f, .2f));
-            Patient = Patient.Build(stage, new Vector3(-.5f, .83f, 1.15f));
-            PhoneObj = U.Btn("CALL 911", stage, new Vector3(1.4f, .91f, .55f), new Vector3(.3f, .12f, .3f), new Color(.8f, .1f, .1f), PressPhone);
-            monitor = HeartBeat.Build(stage, new Vector3(-1.3f, 1.5f, 1.4f));
-            hud = U.Text("HUD", stage, new Vector3(0, 1.85f, 1.8f), "", .07f, Color.white, 1.8f);
-            msg = U.Text("Msg", stage, new Vector3(0, 1.5f, 1.8f), "", .06f, Color.yellow, 1.8f);
+            Patient = Patient.Build(stage, new Vector3(-.5f, .83f, z));
+            PhoneObj = U.Btn("", stage, crash ? new Vector3(1.4f, .91f, .55f) : new Vector3(.75f, .91f, .18f), new Vector3(.34f, .13f, .24f), Look.Danger, PressPhone, false);
+            PhoneObj.name = "Btn CALL 911"; U.Tag(PhoneObj.transform, new Vector3(0, .13f, 0), "<b>CALL 911</b>", .07f);
+            monitor = HeartBeat.Build(stage, new Vector3(1.32f, 1.62f, 1.5f));
+            Panel(1.88f, 1.7f, .5f);
+            hudTitle = Label("", -.3f, 2.06f, .05f, Look.Dim, 1f, TextAlignmentOptions.Left);
+            hudCount = Label("", .4f, 2.06f, .05f, Look.Dim, .8f, TextAlignmentOptions.Right);
+            hudStep = U.Fit(Label("", 0, 1.83f, .075f, Look.Text, 1.58f), .34f, .045f);
+            toastBox = new GameObject("Toast"); toastBox.transform.SetParent(stage, false); toastBox.transform.localPosition = new Vector3(0, 1.51f, PanelZ);
+            Look.Box("Panel", toastBox.transform, Vector3.zero, new Vector3(1.7f, .19f, .04f), Look.Panel);
+            toast = U.Fit(U.Text("Words", toastBox.transform, new Vector3(0, 0, TextZ - PanelZ), "", .06f, Look.Text, 1.58f), .16f, .04f);
+            toastBox.SetActive(false);
         }
 
-        static Vector3 SlotFor(InjuryKind k)
+        // The same street as the cutscene, a moment after the crash, without the things that would be in the way.
+        void CrashStreet()
         {
+            var g = Instantiate(Resources.Load<GameObject>("Cutscene"), stage);
+            var a = g.GetComponent<Animation>(); a.enabled = false; a.clip.SampleAnimation(g, 12.4f);
+            foreach (Transform t in g.transform)
+                foreach (var n in new[] { "PlayerTable", "Cup", "Driver", "Guide", "Smoke", "Puff", "ImpactStar", "LatePop", "LooseWheel" })
+                    if (t.name.StartsWith(n)) t.gameObject.SetActive(false);
+        }
+
+        Vector3 SlotFor(InjuryKind k)
+        {
+            if (mode == Mode.Training) return new Vector3(k == InjuryKind.Splint ? -.9f : -.7f, 0, .18f);
             switch (k) { case InjuryKind.Tourniquet: return new Vector3(-1.1f, 0, .55f); case InjuryKind.Packing: return new Vector3(-.4f, 0, .55f); }
             return new Vector3(.5f, 0, .55f);
         }
@@ -215,22 +274,23 @@ namespace Lifeline
         Injury MakeInjury(InjuryKind k, string avoidGroup)
         {
             var T = Tunables.I; var inj = new Injury { kind = k };
+            bool near = mode == Mode.Training;   // you can't walk in training, so the injury is always on your side
             if (k == InjuryKind.Tourniquet)
             {
-                var uppers = Patient.limbs.FindAll(l => !l.isLower);
+                var uppers = Patient.limbs.FindAll(l => !l.isLower && (!near || l.group.StartsWith("near")));
                 var l = uppers[Random.Range(0, uppers.Count)];
                 inj.limb = l; inj.woundU = l.isArm ? Random.Range(.06f, .10f) : Random.Range(.10f, .22f); inj.site = l.Name; inj.baseBleed = T.tourniquetBleed;
                 inj.marker = Patient.Marker(l.Top(inj.woundU), Color.red, .06f);
             }
             else if (k == InjuryKind.Packing)
             {
-                int side = Random.value < .5f ? -1 : 1;
+                int side = near || Random.value < .5f ? -1 : 1;
                 inj.site = (side < 0 ? "near" : "far") + " shoulder"; inj.baseBleed = T.packingBleed;
                 inj.marker = Patient.Marker(Patient.ShoulderPos(side), Color.red, .1f);
             }
             else
             {
-                var lowers = Patient.limbs.FindAll(l => l.isLower && l.group != avoidGroup);
+                var lowers = Patient.limbs.FindAll(l => l.isLower && l.group != avoidGroup && (!near || l.group.StartsWith("near")));
                 var l = lowers[Random.Range(0, lowers.Count)];
                 inj.limb = l; inj.woundU = l.length / 2f; inj.site = l.Name;
                 inj.marker = Patient.Marker(l.Top(inj.woundU), new Color(.2f, .4f, 1f), .06f);
@@ -248,24 +308,33 @@ namespace Lifeline
         public void StartTraining(int i, bool withHints)
         {
             ClearStage(); mode = Mode.Training; Hints = withHints; lesson = i;
-            BuildWorkspace(false);
+            BuildWorkspace(false); ToStart(); CanWalk(false);
             var k = kinds[i];
             var inj = MakeInjury(k, ""); injuries.Add(inj);
+            var center = Vector3.right * inj.marker.transform.position.x;   // line the wound up with the player
+            Patient.transform.position -= center; stretcher.position -= center;
             var p = NewProc(k); procs.Add(p); p.Begin(inj, Patient, SlotFor(k), true);
             monitor.showScreen = true;
-            stageName = "TRAINING " + (i + 1) + "/" + kinds.Count + ": " + KindName[System.Array.IndexOf(AllKinds, k)] + (withHints ? "" : "  (no hints)");
+            stageName = "TRAINING " + (i + 1) + "/" + kinds.Count + ":  " + KindName[System.Array.IndexOf(AllKinds, k)] + (withHints ? "" : "  (no hints)");
             BeginRun();
+            // The patient and tools grow up from the floor, and the screens grow in the air.
+            // The guide doesn't: they were already standing there.
+            Vector3 floorPoint = new Vector3(0, 0, 1.15f), air = new Vector3(0, 1.88f, PanelZ);
+            foreach (Transform t in stage)
+                if (!t.name.StartsWith("Guide")) Pop.Out(t.gameObject, t == monitor.transform ? t.position : t.position.z > 1.7f ? air : floorPoint);
+            foreach (Transform t in p.Root) Pop.Out(t.gameObject, floorPoint);
         }
 
         void ShowGuideMenu()
         {
-            ClearStage(); SetBackdrop(false); stageName = "GUIDE";
-            U.Prim(PrimitiveType.Capsule, "Guide", stage, new Vector3(0, .9f, 2.4f), new Vector3(.5f, .9f, .5f), new Color(.6f, .3f, .9f), false);
-            U.Prim(PrimitiveType.Sphere, "GuideHead", stage, new Vector3(0, 1.95f, 2.4f), Vector3.one * .3f, new Color(.8f, .6f, 1f), false);
-            Label("GUIDE: Training done. What next?", new Vector3(0, 2.5f, 2.4f), .1f);
-            Button("Redo with hints", new Vector3(-.8f, 1.3f, 1.6f), new Vector3(.7f, .3f, .08f), new Color(.2f, .5f, .9f), () => StartTraining(0, true));
-            Button("Redo without hints", new Vector3(0, 1.3f, 1.6f), new Vector3(.7f, .3f, .08f), new Color(.5f, .4f, .8f), () => StartTraining(0, false));
-            Button("CERTIFICATION", new Vector3(.8f, 1.3f, 1.6f), new Vector3(.7f, .3f, .08f), new Color(.8f, .6f, .1f), StartCert);
+            ClearStage(); stageName = "GUIDE";
+            Look.Guide(stage);
+            Panel(1.5f, 2f, 1f);
+            Label("<b>Training done!</b>", 0, 1.84f, .12f, Look.Text);
+            Label("What do you want to do next?", 0, 1.68f, .06f, Look.Dim);
+            Button("Redo\nwith hints", -.62f, 1.31f, .56f, .36f, Look.Second, () => StartTraining(0, true));
+            Button("Redo\nwithout hints", 0, 1.31f, .56f, .36f, Look.Second, () => StartTraining(0, false));
+            Button("<b>GET\nCERTIFIED</b>", .62f, 1.31f, .56f, .36f, Look.Main, StartCert);
         }
 
         // ---------------------------------------------------------------- certification
@@ -311,17 +380,60 @@ namespace Lifeline
             sb.Append("Training sim only. Not an official certification.");
             lastResults = sb.ToString();
 
-            ClearStage(); SetBackdrop(false); stageName = "RESULTS";
-            Label(lastResults, new Vector3(0, 1.9f, 1.8f), .07f, 2.6f);
-            Button("Main menu", new Vector3(-.8f, .8f, 1.6f), new Vector3(.7f, .3f, .08f), new Color(.5f, .2f, .2f), ShowMenu);
-            Button("Retry certification", new Vector3(0, .8f, 1.6f), new Vector3(.7f, .3f, .08f), new Color(.8f, .6f, .1f), StartCert);
-            Button("Back to training", new Vector3(.8f, .8f, 1.6f), new Vector3(.7f, .3f, .08f), new Color(.2f, .5f, .9f), () => StartTraining(0, true));
+            ShowResults(results, tips, reason);
+        }
+
+        void ShowResults(List<Result> results, HashSet<Mistake> tips, string reason)
+        {
+            ClearStage(); stageName = "RESULTS";
+            const float W = 2.3f, RowH = .22f, Top = 2.4f;
+            float tipH = tips.Count == 0 ? 0f : Mathf.Min(.42f, .06f + .075f * tips.Count);
+            float h = .3f + results.Count * (RowH + .03f) + tipH + .5f;
+            Panel(Top - h / 2f, W, h);
+            float y = Top - .15f;
+            Label("<b>RESULTS</b>" + (reason != null ? "   <size=55%>" + Look.Hex(Look.Bad, reason) + "</size>" : ""), 0, y, .12f, Look.Text, W - .2f);
+            y -= .15f + RowH / 2f;
+            foreach (var r in results)
+            {
+                Look.Box("Row", stage, new Vector3(0, y, ButtonZ + .03f), new Vector3(W - .16f, RowH, .02f), Look.Row);
+                string small = r.time.ToString("0") + "s,  " + r.mistakes + (r.mistakes == 1 ? " mistake" : " mistakes");
+                if (trainTime.TryGetValue(r.kind, out float tt)) small += "   (training " + tt.ToString("0") + "s)";
+                RowText("<b>" + KindName[System.Array.IndexOf(AllKinds, r.kind)] + "</b>\n<size=75%>" + Look.Hex(Look.Dim, small) + "</size>", -.52f, y, .065f, Look.Text, 1f, TextAlignmentOptions.Left);
+                RowText(r.certified ? "<b>LIFELINE CERTIFIED</b>" : "Not certified", .33f, y, .065f, r.certified ? Look.Good : Look.Bad, .84f, TextAlignmentOptions.Center);
+                RowText("<b>" + r.score + "</b>", .87f, y, .1f, Look.Text, .3f, TextAlignmentOptions.Right);
+                y -= RowH + .03f;
+            }
+            y += RowH / 2f;
+            if (tips.Count > 0)
+            {
+                var sb = new StringBuilder(); foreach (var m in tips) sb.AppendLine(Look.Hex(Look.Warn, "Tip:") + " " + Scorer.Tip(m));
+                U.Fit(Label(sb.ToString().TrimEnd(), 0, y - tipH / 2f, .05f, Look.Text, W - .24f, TextAlignmentOptions.Left), tipH - .02f, .035f);
+                y -= tipH;
+            }
+            Button("Main menu", -.72f, y - .15f, .66f, .22f, Look.Second, ShowMenu);
+            Button("Back to training", 0, y - .15f, .66f, .22f, Look.Second, () => StartTraining(0, true));
+            Button("<b>Try again</b>", .72f, y - .15f, .66f, .22f, Look.Main, StartCert);
+            Label("Training sim only. Not an official certification.", 0, y - .335f, .05f, Look.Dim);
+        }
+
+        void RowText(string s, float x, float y, float size, Color c, float w, TextAlignmentOptions align)
+        {
+            U.Text("Text", stage, new Vector3(x, y, ButtonZ + .015f), s, size, c, w, false, align);
         }
 
         // ---------------------------------------------------------------- called by procedures
         public static void PressPhone() { Called = true; if (I != null) foreach (var p in I.procs) p.OnPhone(); Say("Calling 911..."); }
 
-        public static void Say(string s) { if (I == null) return; I.msgText = s; I.msgUntil = Time.time + 5f; }
+        // Shows a short message under the instructions for 5 seconds.
+        public static void Say(string s) { Say(s, Look.Text); }
+        static void Say(string s, Color c)
+        {
+            if (I == null || I.toast == null) return;
+            I.toast.text = s; I.toast.color = c; I.toastBox.SetActive(true); I.toastUntil = Time.time + 5f;
+        }
+
+        // A step done right clears the last warning.
+        public static void ClearToast() { if (I != null) I.toastUntil = 0f; }
 
         public static void Touch(Injury i)
         {
@@ -335,7 +447,7 @@ namespace Lifeline
         public static void Fail(Injury i, Mistake m, string explain)
         {
             i.mistakes.Add((Now, m));
-            Say(I != null && I.mode == Mode.Training ? "Mistake: " + explain : "Mistake logged.");
+            Say(I != null && I.mode == Mode.Training ? explain : "Mistake logged.", Look.Bad);
         }
 
         public static void RefreshHints()
@@ -353,7 +465,7 @@ namespace Lifeline
             if (I.mode == Mode.Training)
             {
                 I.trainTime[p.injury.kind] = p.injury.doneTime;
-                Say("Well done! (" + p.injury.doneTime.ToString("0") + "s, " + p.injury.mistakes.Count + " mistakes)");
+                Say("Well done! (" + p.injury.doneTime.ToString("0") + "s, " + p.injury.mistakes.Count + (p.injury.mistakes.Count == 1 ? " mistake)" : " mistakes)"), Look.Good);
                 I.StartCoroutine(I.After(I.token, 3f, I.NextLesson));
             }
             else if (I.injuries.TrueForAll(x => x.done)) I.EndCert(null);
@@ -381,19 +493,18 @@ namespace Lifeline
             else if (Now > Tunables.I.certTimeLimit) { EndCert("Time is up."); return; }
 
             hudTimer -= d;
-            if (hudTimer <= 0f && hud != null) { hudTimer = .2f; RefreshHud(); }
+            if (hudTimer <= 0f && hudStep != null) { hudTimer = .2f; RefreshHud(); }
         }
 
         void RefreshHud()
         {
-            var sb = new StringBuilder(); sb.AppendLine(stageName);
-            if (mode == Mode.Training) sb.AppendLine(Hints && procs.Count > 0 ? procs[0].Prompt : "No hints: do it from memory.");
-            else sb.AppendLine("No hints. No monitor. Feel the pulse by touching the patient.");
             int mistakes = 0; foreach (var i in injuries) mistakes += i.mistakes.Count;
-            sb.Append("Mistakes: " + mistakes);
-            if (mode == Mode.Cert) sb.Append("     Time left: " + Mathf.Max(0f, Tunables.I.certTimeLimit - Now).ToString("0") + "s");
-            hud.text = sb.ToString();
-            msg.text = Time.time < msgUntil ? msgText : "";
+            string count = Look.Hex(mistakes > 0 ? Look.Bad : Look.Dim, "Mistakes: " + mistakes);
+            if (mode == Mode.Cert) count = Mathf.Max(0f, Tunables.I.certTimeLimit - Now).ToString("0") + "s left     " + count;
+            hudTitle.text = stageName; hudCount.text = count;
+            if (mode == Mode.Cert) hudStep.text = "Treat every injury.\n<size=70%>" + Look.Hex(Look.Dim, "No hints. No monitor. Touch the patient to feel the pulse.") + "</size>";
+            else hudStep.text = Hints && procs.Count > 0 ? procs[0].Prompt : "No hints: do it from memory.";
+            if (Time.time > toastUntil) toastBox.SetActive(false);
         }
     }
 }

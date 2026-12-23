@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.XR.Interaction.Toolkit.Inputs.Haptics;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
 // Lifeline greybox: the three procedures. Each one is a list of steps done in order.
@@ -12,6 +13,7 @@ namespace Lifeline
         public Injury injury;
         protected Patient patient;
         protected Transform root;
+        public Transform Root => root;
         protected Vector3 slot;                       // where this procedure's tools sit on the table
         protected readonly List<string> ids = new List<string>();
         protected readonly List<string> prompts = new List<string>();
@@ -46,7 +48,7 @@ namespace Lifeline
 
         protected void Advance()
         {
-            Game.Touch(injury);
+            Game.Touch(injury); Game.ClearToast();
             idx++;
             if (Finished) { injury.done = true; injury.doneTime = Game.Now; Game.OnInjuryDone(this); }
             Game.RefreshHints();
@@ -57,7 +59,7 @@ namespace Lifeline
         protected static GameObject Tool(string name, Transform root, Vector3 pos, Vector3 size, Color c, string tag)
         {
             var g = U.Prim(PrimitiveType.Cube, name, root, pos, size, c);
-            U.Text(name + " tag", root, pos + Vector3.up * .08f, tag, .04f, Color.white, .5f, true);
+            U.Tag(root, pos + Vector3.up * .08f, tag).gameObject.AddComponent<NameTag>().tool = g;
             return g;
         }
     }
@@ -66,8 +68,8 @@ namespace Lifeline
     public class TourniquetProc : Procedure
     {
         public GameObject item, zone, band, strap, rod, clip, clipboard;
-        XRSimpleInteractable rodInt;
-        public float rollSum; float turns; bool strapOk, locked, hadPrev; Quaternion prevRot;
+        XRSimpleInteractable rodInt; TMPro.TextMeshPro rodText;
+        public float rollSum; float swing, turns; bool strapOk, locked, hadPrev; Quaternion prevRot;
 
         protected override void Build()
         {
@@ -75,10 +77,10 @@ namespace Lifeline
             prompts.AddRange(new[]
             {
                 "Grab the tourniquet and let go 2 to 3 inches ABOVE the wound (toward the body). Never on a joint (orange ball).",
-                "Pull the strap tight: press the blue STRAP button.",
-                "Twist the rod: grab the orange ROD and twist your wrist until the bleeding stops. (Test key: hold T)",
-                "Lock the rod in the clip: press the purple CLIP button.",
-                "Note the time for EMS: press the white CLIPBOARD button."
+                "Pull the strap tight: press the STRAP button.",
+                "Twist the rod: grab the ROD and keep twisting ONE way until it says 100%. New grip: let go, then grab again. (Test key: hold T)",
+                "Lock the rod in the clip: press the CLIP button.",
+                "Note the time for EMS: press the CLIPBOARD button."
             });
             item = Tool("Tourniquet", root, slot + new Vector3(0, .87f, 0), new Vector3(.22f, .03f, .06f), new Color(.15f, .15f, .15f), "Tourniquet");
             U.MakeGrabbable(item, OnRelease);
@@ -115,12 +117,13 @@ namespace Lifeline
             Vector3 p = best.At(uu);
             band = U.Prim(PrimitiveType.Cylinder, "Band", root, p, Ring(best.Radius(uu) + .01f, .02f), new Color(.1f, .1f, .1f), false);
             band.transform.up = best.Axis;
+            Slide.From(band, t.position, band.transform.rotation);
             Vector3 top = p + Vector3.up * .14f; Vector3 ax = best.Axis;
-            strap = U.Btn("Strap", root, top + ax * -.16f, Vector3.one * .06f, new Color(.2f, .4f, 1f), OnStrap, false);
-            rod = U.Btn("Rod", root, top + ax * -.05f, new Vector3(.04f, .12f, .04f), new Color(1f, .6f, .1f), () => { }, false);
-            rodInt = rod.GetComponent<XRSimpleInteractable>();
-            clip = U.Btn("Clip", root, top + ax * .06f, Vector3.one * .06f, new Color(.6f, .2f, .8f), OnClip, false);
-            clipboard = U.Btn("Clipboard", root, top + ax * .17f, new Vector3(.07f, .08f, .02f), Color.white, OnReport, false);
+            strap = U.Btn("Strap", root, top + ax * -.16f, Vector3.one * .06f, Look.Main, OnStrap, false);
+            rod = U.Btn("Rod", root, top + ax * -.05f, new Vector3(.04f, .04f, .12f), Look.Main, () => { }, false);
+            rodInt = rod.GetComponent<XRSimpleInteractable>(); rodText = rod.GetComponentInChildren<TMPro.TextMeshPro>();
+            clip = U.Btn("Clip", root, top + ax * .06f, Vector3.one * .06f, Look.Main, OnClip, false);
+            clipboard = U.Btn("Clipboard", root, top + ax * .17f, new Vector3(.07f, .08f, .02f), Look.Main, OnReport, false);
             item.SetActive(false);
             Advance();
             return true;
@@ -163,18 +166,29 @@ namespace Lifeline
                     {
                         (att.rotation * Quaternion.Inverse(prevRot)).ToAngleAxis(out float ang, out Vector3 ax);
                         if (ang > 180f) ang -= 360f;
-                        rollSum += ang * Vector3.Dot(ax, att.forward);
+                        var buzz = ((Component)rodInt.interactorsSelecting[0]).GetComponentInParent<HapticImpulsePlayer>();
+                        if (Twist(ang * Vector3.Dot(ax, att.forward)) && buzz != null) buzz.SendHapticImpulse(.25f, .02f);
                     }
                     prevRot = att.rotation; hadPrev = true;
                 }
-                else hadPrev = false;
+                else { hadPrev = false; swing = 0f; }
                 turns = Mathf.Abs(rollSum) / 360f;
                 if (turns >= T.turnsToStop) { turns = T.turnsToStop; Advance(); }
             }
             float tight = strapOk ? Mathf.Clamp01(turns / T.turnsToStop) : 0f;
             injury.bleedRate = injury.baseBleed * (1f - tight);
             injury.treated = locked && tight >= 1f;
-            if (rod != null) rod.transform.rotation = Quaternion.Euler(0, turns * 360f, 0);
+            rod.transform.rotation = injury.limb.Flat * Quaternion.Euler(0, -Mathf.Sign(rollSum) * turns * 360f, 0);   // spins the way your hand turns
+            rodText.text = "Rod " + Mathf.FloorToInt(tight * 100f) + "%";
+        }
+
+        // Pick a direction and keep going: turning back while you hold the rod loosens it, like a real one.
+        // It moves in 5 degree clicks so a shaky hand holding still does nothing. True when it clicked.
+        public bool Twist(float handDegrees)
+        {
+            swing += handDegrees;
+            if (Mathf.Abs(swing) < 5f) return false;
+            rollSum += swing * Tunables.I.twistHelp; swing = 0f; return true;
         }
 
         public override List<GameObject> HintTargets()
@@ -202,7 +216,7 @@ namespace Lifeline
             prompts.AddRange(new[]
             {
                 "Grab the gauze and let go INSIDE the wound (the red ball on the shoulder).",
-                "Press hard and keep holding: grab the cyan PRESS pad and hold until it hits 100%. (Real life: hold until help comes, at least 3 minutes.)"
+                "Press hard and keep holding: grab the PRESS pad and hold until it hits 100%. (Real life: hold until help comes, at least 3 minutes.)"
             });
             gauze = Tool("Gauze", root, slot + new Vector3(0, .87f, 0), Vector3.one * .08f, Color.white, "Gauze");
             U.MakeGrabbable(gauze, OnRelease);
@@ -219,10 +233,13 @@ namespace Lifeline
             Game.Touch(injury);
             if (!Attempt("pack")) return false;
             packed = true; gauze.SetActive(false);
+            var wad = U.Prim(PrimitiveType.Cube, "GauzeGoingIn", root, t.position, gauze.transform.localScale, Color.white, false);
+            wad.transform.rotation = t.rotation;
+            Slide.To(wad, injury.marker.transform.position, t.rotation, .25f, () => Object.Destroy(wad));
             injury.marker.GetComponent<Renderer>().sharedMaterial = U.Mat(Color.white);
-            pad = U.Btn("Press", root, injury.marker.transform.position + Vector3.up * .08f, new Vector3(.12f, .04f, .12f), Color.cyan, () => { }, false);
+            pad = U.Btn("Press", root, injury.marker.transform.position + Vector3.up * .08f, new Vector3(.12f, .04f, .12f), Look.Main, () => { }, false);
             padInt = pad.GetComponent<XRSimpleInteractable>();
-            padText = U.Text("Progress", pad.transform, Vector3.up * .16f, "0%", .05f, Color.white, .3f, true);
+            padText = U.Text("Progress", pad.transform, Vector3.up * .16f, "0%", .06f, Look.Text, .3f, true);
             Advance();
             return true;
         }
@@ -269,17 +286,17 @@ namespace Lifeline
             ids.AddRange(new[] { "check1", "pad", "board", "ties", "check2" });
             prompts.AddRange(new[]
             {
-                "Check the fingers/toes first: press the yellow CHECK button.",
+                "Check the fingers/toes first: press the CHECK button.",
                 "Grab the soft PAD and let go on the broken limb (blue ball is the break).",
                 "Grab the rigid BOARD and lay it along the limb. It must reach past the joint above AND below (orange balls).",
                 "Tie it above and below the break: press both TIE buttons. Never tie on the break itself.",
-                "Check the fingers/toes again: press the yellow CHECK button."
+                "Check the fingers/toes again: press the CHECK button."
             });
             var l = injury.limb;
             padItem = Tool("Pad", root, slot + new Vector3(-.2f, .87f, 0), new Vector3(.15f, .03f, .1f), new Color(.3f, .8f, .4f), "Pad");
             boardItem = Tool("Board", root, slot + new Vector3(.12f, .87f, 0), new Vector3(BoardLen, .02f, .07f), new Color(.6f, .4f, .2f), "Rigid board");
             U.MakeGrabbable(padItem, OnPad); U.MakeGrabbable(boardItem, OnBoard);
-            check = U.Btn("Check", root, l.At(0) - l.Axis * .17f + Vector3.up * .1f, Vector3.one * .07f, new Color(1f, .9f, .2f), OnCheck, false);
+            check = U.Btn("Check", root, l.At(0) - l.Axis * .17f + Vector3.up * .1f, Vector3.one * .07f, Look.Main, OnCheck, false);
         }
 
         public void OnCheck() { Game.Touch(injury); if (Is("check1") || Is("check2")) Advance(); else Attempt("check1"); }
@@ -291,7 +308,7 @@ namespace Lifeline
             Game.Touch(injury);
             if (!Attempt("pad")) return false;
             var pd = U.Prim(PrimitiveType.Cube, "PadOnLimb", root, l.Top(l.length / 2f) + Vector3.up * .01f, new Vector3(l.length * .8f, .02f, .1f), new Color(.3f, .8f, .4f), false);
-            pd.transform.rotation = l.Flat;
+            pd.transform.rotation = l.Flat; Slide.From(pd, t.position, Nearest(t.rotation, l.Flat));
             padItem.SetActive(false); Advance(); return true;
         }
 
@@ -306,13 +323,19 @@ namespace Lifeline
             if (!aligned) { Game.Fail(injury, Mistake.BadSplint, "Lay the board along the limb, not across it."); return false; }
             if (!covers) { Game.Fail(injury, Mistake.BadSplint, "The board must reach past the joint above AND the joint below the break."); return false; }
             var b = U.Prim(PrimitiveType.Cube, "BoardOnLimb", root, l.Top(l.length / 2f) + Vector3.up * .03f, new Vector3(BoardLen, .02f, .07f), new Color(.6f, .4f, .2f), false);
-            b.transform.rotation = l.Flat;
+            b.transform.rotation = l.Flat; Slide.From(b, t.position, Nearest(t.rotation, l.Flat));
             boardItem.SetActive(false);
             Vector3 top = Vector3.up * .1f; float uf = injury.woundU, gap = Mathf.Max(.1f, l.length * .3f);
-            tieA = U.Btn("Tie\nabove", root, l.Top(uf + gap) + top, Vector3.one * .06f, new Color(.2f, .4f, 1f), () => OnTie(1), false);
-            tieB = U.Btn("Tie\nbelow", root, l.Top(uf - gap) + top, Vector3.one * .06f, new Color(.2f, .4f, 1f), () => OnTie(2), false);
-            tieX = U.Btn("Tie ON\nbreak", root, l.Top(uf) + top, Vector3.one * .06f, new Color(.8f, .2f, .2f), () => OnTie(3), false);
+            tieA = U.Btn("Tie\nabove", root, l.Top(uf + gap) + top, Vector3.one * .06f, Look.Main, () => OnTie(1), false);
+            tieB = U.Btn("Tie\nbelow", root, l.Top(uf - gap) + top, Vector3.one * .06f, Look.Main, () => OnTie(2), false);
+            tieX = U.Btn("Tie ON\nbreak", root, l.Top(uf) + top, Vector3.one * .06f, Look.Danger, () => OnTie(3), false);
             Advance(); return true;
+        }
+
+        // A board turned end to end looks the same, so start from whichever way needs less spinning.
+        static Quaternion Nearest(Quaternion from, Quaternion to)
+        {
+            return Quaternion.Angle(from, to) > 90f ? from * Quaternion.Euler(0, 180, 0) : from;
         }
 
         public void OnTie(int which)
