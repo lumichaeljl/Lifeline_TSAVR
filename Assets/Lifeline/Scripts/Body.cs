@@ -47,6 +47,9 @@ namespace Lifeline
         // into a point on the lying patient. Every number in Build was measured on Resources/Patient.fbx.
         static Vector3 P(float x, float y, float z) => new Vector3(1.25f - z, -.008f - y, x);
 
+        // The reverse, for the picture in the case file: x = side, y = height above the feet.
+        public Vector3 Standing(Vector3 world) { var p = transform.InverseTransformPoint(world); return new Vector3(p.z, 1.25f - p.x, 0); }
+
         // The patient lies on their back, head toward -X, feet toward +X.
         public static Patient Build(Transform parent, Vector3 pos)
         {

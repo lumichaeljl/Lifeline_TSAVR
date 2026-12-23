@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
-// Lifeline greybox: the three procedures. Each one is a list of steps done in order.
+// Lifeline: the three procedures. Each one is a list of steps done in order.
 // The step order here follows section 9 of GAME_DESIGN.md (items marked VERIFY there are not final).
 namespace Lifeline
 {
@@ -15,17 +15,21 @@ namespace Lifeline
         public Transform Root => root;
         protected Vector3 slot;                       // where this procedure's tools sit on the table
         protected readonly List<string> ids = new List<string>();
-        protected readonly List<string> prompts = new List<string>();
+        protected readonly List<string> prompts = new List<string>();   // "TITLE|what to do"
         protected int idx;
 
         public bool Finished => idx >= ids.Count;
-        public string Prompt => Finished ? "Done! Nice work." : prompts[idx];
+        public string Title => Finished ? "DONE" : prompts[idx].Split('|')[0];
+        public string Prompt => Finished ? "Nice work." : prompts[idx].Split('|')[1];
+        public string StepCount => "Step " + Mathf.Min(idx + 1, ids.Count) + " of " + ids.Count;
+        // A bar on the page while something fills up. No name = no bar.
+        public virtual (string name, float value) Bar => (null, 0f);
 
         public void Begin(Injury inj, Patient p, Vector3 slotPos, bool includeCall)
         {
             injury = inj; patient = p; slot = slotPos;
             root = new GameObject("Props " + inj.kind).transform;
-            if (includeCall) { ids.Add("call911"); prompts.Add("Call 911 first. Pick up the phone on your right and hold it to your ear."); }
+            if (includeCall) { ids.Add("call911"); prompts.Add("CALL 911|Pick up the phone on your right and hold it to your ear."); }
             Build();
         }
 
@@ -41,7 +45,7 @@ namespace Lifeline
         protected bool Attempt(string id)
         {
             if (Is(id)) return true;
-            if (!Finished) Game.Fail(injury, Mistake.WrongOrder, "Not yet! Right now: " + Prompt);
+            if (!Finished) Game.Fail(injury, Mistake.WrongOrder, "Not yet! Do this first: " + Title);
             return false;
         }
 
@@ -55,9 +59,10 @@ namespace Lifeline
 
         public void Cleanup() { if (root != null) Object.Destroy(root.gameObject); }
 
-        protected static GameObject Tool(string name, Transform root, Vector3 pos, Vector3 size, Color c, string tag)
+        protected static GameObject Tool(string name, Transform root, Vector3 pos, Vector3 size, string tag)
         {
-            var g = U.Prim(PrimitiveType.Cube, name, root, pos, size, c);
+            pos.y = .85f + size.y / 2f;   // resting on the table
+            var g = U.Model(name, root, pos, size, true);
             U.Tag(root, pos + Vector3.up * .08f, tag).gameObject.AddComponent<NameTag>().tool = g;
             return g;
         }
@@ -81,15 +86,15 @@ namespace Lifeline
             ids.AddRange(new[] { "place", "strap", "twist", "lock", "report" });
             prompts.AddRange(new[]
             {
-                "Grab the tourniquet and let go 2 to 3 inches ABOVE the wound (toward the body). Never on a joint (orange circle).",
-                "Grab the loose end of the strap and pull it tight.",
-                "Twist the rod: grab the ROD and keep twisting ONE way until it says 100%. New grip: let go, then grab again. (Test key: hold T)",
-                "Tuck the rod into the clip: hold the ROD and push it toward the clip, up the limb.",
-                "Write down the time for EMS: grab the PEN and touch the white tag."
+                "PLACE IT|Grab the tourniquet. Let go 2 to 3 inches ABOVE the wound, toward the body. Never on a joint (orange circle).",
+                "PULL THE STRAP|Grab the loose end of the strap and pull it tight.",
+                "TWIST THE ROD|Grab the rod and keep twisting ONE way until the bleeding stops. New grip: let go, then grab again.",
+                "LOCK IT|Hold the rod and push it up the limb, into the clip.",
+                "WRITE THE TIME|Grab the pen and touch the white tag, so EMS knows when it went on."
             });
-            item = Tool("Tourniquet", root, slot + new Vector3(0, .87f, 0), new Vector3(.22f, .03f, .06f), new Color(.15f, .15f, .15f), "Tourniquet");
+            item = Tool("Tourniquet", root, slot + new Vector3(0, .87f, 0), new Vector3(.26f, .05f, .06f), "Tourniquet");
             U.MakeGrabbable(item, OnRelease);
-            pen = Tool("Pen", root, slot + new Vector3(.2f, .87f, 0), new Vector3(.014f, .014f, .14f), new Color(.15f, .3f, .8f), "Pen");
+            pen = Tool("Pen", root, slot + new Vector3(.2f, .87f, 0), new Vector3(.016f, .016f, .14f), "Pen");
             U.MakeGrabbable(pen, _ => false); penGrab = pen.GetComponent<XRGrabInteractable>();
             var l = injury.limb;
             zone = U.Prim(PrimitiveType.Cylinder, "Zone", root, l.At(injury.woundU + .0635f), Ring(l.Radius(injury.woundU + .0635f) + .025f, .012f), new Color(.2f, 1f, .3f), false);
@@ -122,20 +127,17 @@ namespace Lifeline
 
             // Good placement: wrap a band on the limb with its strap, rod and clip.
             Vector3 p = best.At(uu), ax = best.Axis; float r = best.Radius(uu);
-            band = U.Prim(PrimitiveType.Cylinder, "Band", root, p, Ring(r + .01f, .02f), new Color(.1f, .1f, .1f), false);
-            band.transform.up = ax;
+            band = U.Model("Band", root, p, Ring(r + .01f, .02f));
+            band.transform.rotation = Quaternion.LookRotation(Vector3.ProjectOnPlane(Vector3.up, ax), ax);   // its flat plate faces up, under the rod
             Slide.From(band, t.position, band.transform.rotation);
             Vector3 pull = PullDir(best);
             strap = PullTab.Make(root, p + pull * (r + .008f), pull, new Color(.18f, .18f, .2f), .16f, 0f, OnStrap);
             rodInt = U.Part("Rod", root, best.Top(uu) + Vector3.up * .028f, new Vector3(.07f, .06f, .14f)); rod = rodInt.gameObject;
-            U.Prim(PrimitiveType.Cylinder, "Stick", rod.transform, Vector3.zero, new Vector3(.016f, .06f, .016f), new Color(.75f, .75f, .78f), false).transform.localRotation = Quaternion.Euler(90, 0, 0);
+            U.Model("Rod", rod.transform, Vector3.zero, Vector3.one);
             rodText = U.Tag(rod.transform, Vector3.up * .07f, "Rod", .032f);
             // The clip is a small U that the end of the rod drops into.
-            clip = new GameObject("Clip"); clip.transform.SetParent(root, false);
+            clip = U.Model("Clip", root, Vector3.zero, Vector3.one);
             clip.transform.SetPositionAndRotation(best.Top(uu + .055f) + Vector3.up * .006f, Quaternion.LookRotation(ax, Vector3.up));
-            var dark = new Color(.25f, .25f, .28f);
-            U.Prim(PrimitiveType.Cube, "Base", clip.transform, Vector3.zero, new Vector3(.044f, .006f, .024f), dark, false);
-            foreach (int side in new[] { -1, 1 }) U.Prim(PrimitiveType.Cube, "Side", clip.transform, new Vector3(.018f * side, .008f, 0), new Vector3(.007f, .014f, .024f), dark, false);
             item.SetActive(false);
             Advance();
             return true;
@@ -149,7 +151,7 @@ namespace Lifeline
             if (Is("lock") && upLimb > .05f)
             {
                 locked = true; Hands.Buzz(rodInt, .7f, .12f);
-                tag = U.Prim(PrimitiveType.Cube, "Time tag", root, clip.transform.position + Vector3.up * .035f, new Vector3(.075f, .004f, .045f), Color.white, false);
+                tag = U.Model("TimeTag", root, clip.transform.position + Vector3.up * .035f, new Vector3(.075f, .004f, .045f));
                 time = U.Text("Time", root, tag.transform.position + Vector3.up * .004f, "TIME", .018f, new Color(.1f, .1f, .1f), .075f);
                 time.transform.rotation = Quaternion.Euler(90, 0, 0);
                 heldFrom = Vector3.positiveInfinity; Advance();
@@ -214,6 +216,8 @@ namespace Lifeline
             rodText.gameObject.SetActive(!locked); rodText.text = "Rod " + Mathf.FloorToInt(tight * 100f) + "%";
         }
 
+        public override (string, float) Bar => Is("twist") ? ("Tightness", turns / Tunables.I.turnsToStop) : (null, 0f);
+
         // Pick a direction and keep going: turning back while you hold the rod loosens it, like a real one.
         // It moves in 5 degree clicks so a shaky hand holding still does nothing. True when it clicked.
         public bool Twist(float handDegrees)
@@ -248,10 +252,10 @@ namespace Lifeline
             ids.AddRange(new[] { "pack", "press" });
             prompts.AddRange(new[]
             {
-                "Grab the gauze and let go INSIDE the wound (the red circle on the shoulder).",
-                "Push DOWN hard on the gauze with your hands and stay there until it hits 100%. Too light and it keeps bleeding. (Real life: hold until help comes, at least 3 minutes.)"
+                "PACK THE WOUND|Grab the gauze and let go INSIDE the wound (the red circle on the shoulder).",
+                "PRESS HARD|Push down and stay there. Too light and it keeps bleeding. (Real life: until help comes, at least 3 minutes.)"
             });
-            gauze = Tool("Gauze", root, slot + new Vector3(0, .87f, 0), Vector3.one * .08f, Color.white, "Gauze");
+            gauze = Tool("Gauze", root, slot + new Vector3(0, .87f, 0), Vector3.one * .08f, "Gauze");
             U.MakeGrabbable(gauze, OnRelease);
         }
 
@@ -266,11 +270,13 @@ namespace Lifeline
             Game.Touch(injury);
             if (!Attempt("pack")) return false;
             packed = true; gauze.SetActive(false); injury.marker.GetComponent<Renderer>().enabled = false;   // covered by the gauze now
-            pad = U.Prim(PrimitiveType.Cube, "GauzePile", root, Vector3.zero, Vector3.one, Color.white, false);
+            pad = U.Model("GauzePile", root, Vector3.zero, Vector3.one);
             padText = U.Tag(root, injury.marker.transform.position + new Vector3(0, .2f, .08f), "", .045f);
             Squash(0f); Advance();
             return true;
         }
+
+        public override (string, float) Bar => Is("press") ? ("Pressure held", progress) : (null, 0f);
 
         // The pile of gauze gets flatter the further you push.
         void Squash(float depth)
@@ -350,18 +356,18 @@ namespace Lifeline
             ids.AddRange(new[] { "check1", "pad", "board", "ties", "check2" });
             prompts.AddRange(new[]
             {
-                "Check blood flow first: rest your hand on their " + part + " (green circle) and feel if it's warm.",
-                "Grab the soft PAD and let go on the broken limb (the blue circle is the break).",
-                "Grab the rigid BOARD and lay it along the limb. It must reach past the joint above AND below (orange circles).",
-                "Lay one TIE above the break and one below, never on it. Pull each end until it's snug, then let go. Not too tight!",
-                "Check blood flow again: rest your hand on their " + part + ". If it's cold, pale or numb, the ties are too tight."
+                "CHECK BLOOD FLOW|Rest your hand on their " + part + " (green circle) and feel if it's warm.",
+                "PAD IT|Grab the soft pad and let go on the broken limb (the blue circle is the break).",
+                "ADD THE BOARD|Lay the board along the limb. It must reach past the joint above AND below the break (orange circles).",
+                "TIE IT|Lay one tie above the break and one below, never on it. Pull each end until it's snug, then let go.",
+                "CHECK AGAIN|Rest your hand on their " + part + ". If it's cold, pale or numb, the ties are too tight."
             });
-            padItem = Tool("Pad", root, slot + new Vector3(-.2f, .87f, 0), new Vector3(.15f, .03f, .1f), new Color(.3f, .8f, .4f), "Pad");
-            boardItem = Tool("Board", root, slot + new Vector3(.12f, .87f, .06f), new Vector3(BoardLen, .02f, .07f), new Color(.6f, .4f, .2f), "Rigid board");
+            padItem = Tool("Pad", root, slot + new Vector3(-.2f, .87f, 0), new Vector3(.15f, .03f, .1f), "Pad");
+            boardItem = Tool("Board", root, slot + new Vector3(.12f, .87f, .06f), new Vector3(BoardLen, .02f, .07f), "Rigid board");
             U.MakeGrabbable(padItem, OnPad); U.MakeGrabbable(boardItem, OnBoard);
             for (int i = 0; i < 2; i++)
             {
-                var tie = ties[i] = Tool("Tie", root, slot + new Vector3(.02f + .22f * i, .87f, -.09f), new Vector3(.16f, .012f, .035f), Cloth, "Tie");
+                var tie = ties[i] = Tool("Tie", root, slot + new Vector3(.02f + .22f * i, .87f, -.09f), new Vector3(.16f, .014f, .035f), "Tie");
                 U.MakeGrabbable(tie, t => OnTie(tie, t));
             }
             spot = patient.CheckSpot(injury.limb);
@@ -374,6 +380,7 @@ namespace Lifeline
         Vector3 On(float height) => injury.limb.At(injury.limb.length / 2f) + Out * (injury.limb.Radius(injury.limb.length / 2f) + height);
 
         bool Checking => Is("check1") || Is("check2");
+        public override (string, float) Bar => Checking ? ("Feeling", Mathf.Min(felt / Tunables.I.checkSeconds, 1f)) : (null, 0f);
 
         public bool OnPad(Transform t)
         {
@@ -381,7 +388,7 @@ namespace Lifeline
             if (l.Radial(t.position) > .15f || l.U(t.position) < 0 || l.U(t.position) > l.length) return false;
             Game.Touch(injury);
             if (!Attempt("pad")) return false;
-            var pd = U.Prim(PrimitiveType.Cube, "PadOnLimb", root, On(.01f), new Vector3(l.length * .8f, .02f, .1f), new Color(.3f, .8f, .4f), false);
+            var pd = U.Model("Pad", root, On(.01f), new Vector3(l.length * .8f, .02f, .1f));
             pd.transform.rotation = Along; Slide.From(pd, t.position, Nearest(t.rotation, Along));
             padItem.SetActive(false); Advance(); return true;
         }
@@ -396,7 +403,7 @@ namespace Lifeline
             bool covers = Mathf.Abs(l.U(pos) - l.length / 2f) <= (BoardLen - l.length) / 2f;
             if (!aligned) { Game.Fail(injury, Mistake.BadSplint, "Lay the board along the limb, not across it."); return false; }
             if (!covers) { Game.Fail(injury, Mistake.BadSplint, "The board must reach past the joint above AND the joint below the break."); return false; }
-            var b = U.Prim(PrimitiveType.Cube, "BoardOnLimb", root, On(.03f), new Vector3(BoardLen, .02f, .07f), new Color(.6f, .4f, .2f), false);
+            var b = U.Model("Board", root, On(.03f), new Vector3(BoardLen, .02f, .07f));
             b.transform.rotation = Along; Slide.From(b, t.position, Nearest(t.rotation, Along));
             boardItem.SetActive(false);
             Advance(); return true;
@@ -421,7 +428,7 @@ namespace Lifeline
             // Wrap it around the limb, the pad and the board. It stays loose until the end is pulled.
             u = Mathf.Clamp(u, .02f, l.length - .02f);
             float r = Mathf.Max(l.Radius(u), l.Radius(l.length / 2f)); var size = new Vector3(Mathf.Max(2f * r, .07f) + .012f, 2f * r + .05f, .03f);
-            var w = U.Prim(PrimitiveType.Cube, "Wrap", root, l.At(u) + Out * .02f, size + new Vector3(.02f, .02f, 0), Cloth, false);
+            var w = U.Model("Wrap", root, l.At(u) + Out * .02f, size + new Vector3(.02f, .02f, 0));
             w.transform.rotation = Quaternion.LookRotation(l.Axis, Out);
             Vector3 pull = PullDir(l);
             var tab = PullTab.Make(root, w.transform.position + pull * (size.y * .5f), pull, Cloth, Tunables.I.tieSnugCm / 100f, Tunables.I.tieTooTightCm / 100f,

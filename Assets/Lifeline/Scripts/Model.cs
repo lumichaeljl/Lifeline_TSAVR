@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// Lifeline greybox: the data model (numbers, injuries, blood, scoring).
+// Lifeline: the data model (numbers, injuries, blood, scoring).
 // Nothing in this file touches VR. It is plain game logic.
 namespace Lifeline
 {

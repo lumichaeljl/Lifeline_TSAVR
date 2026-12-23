@@ -5,7 +5,7 @@ using UnityEngine.XR.Interaction.Toolkit.Inputs.Haptics;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
 
-// Lifeline greybox: small helpers for building shapes, text and buttons from code.
+// Lifeline: small helpers for building shapes, text and buttons from code.
 namespace Lifeline
 {
     // Makes a world-space text face the player's head.
@@ -35,23 +35,22 @@ namespace Lifeline
     public class Pulse : MonoBehaviour
     {
         static readonly Color Glow = new Color(1f, .82f, .25f);
-        Renderer[] rs; Color[] orig;
+        readonly List<Material> ms = new List<Material>(); Color[] orig;
         void OnEnable()
         {
-            var list = new List<Renderer>();
-            foreach (var r in GetComponentsInChildren<Renderer>()) if (r.GetComponent<TMP_Text>() == null) list.Add(r);
-            rs = list.ToArray(); orig = new Color[rs.Length];
-            for (int i = 0; i < rs.Length; i++) orig[i] = rs[i].material.color;
+            ms.Clear();
+            foreach (var r in GetComponentsInChildren<Renderer>()) if (r.GetComponent<TMP_Text>() == null) ms.AddRange(r.materials);
+            orig = new Color[ms.Count];
+            for (int i = 0; i < orig.Length; i++) orig[i] = ms[i].color;
         }
         void Update()
         {
             float k = Mathf.SmoothStep(0, 1, .5f - .5f * Mathf.Cos(Time.time * 2.8f));   // lingers on each color, so it never looks muddy
-            for (int i = 0; i < rs.Length; i++) if (rs[i] != null) rs[i].material.color = Color.Lerp(orig[i], Glow, k);
+            for (int i = 0; i < orig.Length; i++) if (ms[i] != null) ms[i].color = Color.Lerp(orig[i], Glow, k * .8f);
         }
         void OnDisable()
         {
-            if (rs == null) return;
-            for (int i = 0; i < rs.Length; i++) if (rs[i] != null) rs[i].material.color = orig[i];
+            for (int i = 0; i < ms.Count; i++) if (ms[i] != null) ms[i].color = orig[i];
         }
     }
 
@@ -190,6 +189,20 @@ namespace Lifeline
             return g;
         }
 
+        // A model from Resources/Tools.fbx. They are saved squeezed into a 1 x 1 x 1 box, so "size" works like a cube's.
+        // (Rod and Clip are saved at their real size.)
+        public static GameObject Model(string name, Transform parent, Vector3 localPos, Vector3 size, bool collider = false)
+        {
+            if (tools == null) tools = Resources.Load<GameObject>("Tools").transform;
+            var src = tools.Find(name); var g = new GameObject(name);
+            g.transform.SetParent(parent, false); g.transform.localPosition = localPos; g.transform.localScale = size;
+            g.AddComponent<MeshFilter>().sharedMesh = src.GetComponent<MeshFilter>().sharedMesh;
+            g.AddComponent<MeshRenderer>().sharedMaterials = src.GetComponent<MeshRenderer>().sharedMaterials;
+            if (collider) { var box = g.AddComponent<BoxCollider>(); box.center = Vector3.zero; box.size = Vector3.one; }
+            return g;
+        }
+        static Transform tools;
+
         // World-space text. "meters" is roughly the letter height. TMP 3D text is readable from the -Z side.
         public static TextMeshPro Text(string name, Transform parent, Vector3 localPos, string s, float meters, Color c, float width = 1f, bool face = false, TextAlignmentOptions align = TextAlignmentOptions.Center)
         {
@@ -206,18 +219,6 @@ namespace Lifeline
         {
             t.fontSizeMax = t.fontSize; t.fontSizeMin = min * 10f; t.enableAutoSizing = true;
             t.rectTransform.sizeDelta = new Vector2(t.rectTransform.sizeDelta.x, height); return t;
-        }
-
-        // A pressable rounded box with its label on the front. Works with a controller ray, a poke, or the desktop simulator.
-        public static GameObject Btn(string label, Transform parent, Vector3 worldPos, Vector3 size, Color c, System.Action onPress)
-        {
-            var root = new GameObject("Btn " + label); root.transform.SetParent(parent, false); root.transform.position = worldPos;
-            var box = Look.Box("Box", root.transform, Vector3.zero, size, c, true);
-            var si = root.AddComponent<XRSimpleInteractable>();
-            si.selectEntered.AddListener(_ => onPress());
-            var text = Fit(Text("Label", root.transform, new Vector3(0, 0, -size.z / 2f - 0.003f), label, Mathf.Min(.085f, size.y * .4f), Look.Text, size.x * .88f), size.y * .85f, .03f);
-            root.AddComponent<Pressable>().Init(box.transform, text.transform, size);
-            return root;
         }
 
         // An invisible touch box you can grab in place, for parts made of simple shapes.

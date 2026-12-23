@@ -1,35 +1,36 @@
 using TMPro;
 using UnityEngine;
 
-// Lifeline greybox: the heartbeat. It always beats (and buzzes your hand if you touch the patient).
-// The monitor screen with numbers is only shown in Training.
+// Lifeline: the heartbeat. It always beats (and buzzes your hand if you touch the patient).
+// The numbers are only shown in Training. They follow your head, so you can see them while looking down at the patient.
 namespace Lifeline
 {
     public class HeartBeat : MonoBehaviour
     {
-        const float BarW = .63f;
         public bool showScreen;
-        TextMeshPro hr, blood; Transform blip, bar; GameObject screen; AudioSource audioSrc; float timer;
+        TextMeshPro hr, blood; GameObject screen; AudioSource audioSrc; float timer;
 
-        public static HeartBeat Build(Transform parent, Vector3 pos)
+        public static HeartBeat Build(Transform parent)
         {
-            var go = new GameObject("Heart monitor"); go.transform.SetParent(parent, false); go.transform.position = pos;
+            var go = new GameObject("Heart monitor"); go.transform.SetParent(parent, false);
             var b = go.AddComponent<HeartBeat>();
-            b.screen = new GameObject("Screen"); b.screen.transform.SetParent(go.transform, false);
-            var s = b.screen.transform;
-            go.transform.rotation = Quaternion.Euler(0, 32, 0);   // turned toward the player
-            Look.Box("Panel", s, Vector3.zero, new Vector3(.8f, .52f, .05f), Look.Panel);
-            U.Text("Title", s, new Vector3(0, .185f, -.03f), "HEART RATE", .04f, Look.Dim, .7f);
-            b.hr = U.Text("HR", s, new Vector3(.03f, .06f, -.03f), "75", .17f, Look.Good, .7f);
-            b.blip = U.Prim(PrimitiveType.Sphere, "Blip", s, new Vector3(-.24f, .06f, -.03f), Vector3.one * .06f, Look.Good, false).transform;
-            b.blood = U.Text("Blood", s, new Vector3(0, -.095f, -.03f), "Blood 100%", .045f, Look.Text, .7f);
-            Look.Box("BarBack", s, new Vector3(0, -.175f, -.027f), new Vector3(.66f, .05f, .01f), Look.Row);
-            b.bar = U.Prim(PrimitiveType.Cube, "Bar", s, new Vector3(0, -.175f, -.034f), new Vector3(BarW, .03f, .01f), Look.Danger, false).transform;
+            b.screen = new GameObject("Heart rate"); b.screen.transform.SetParent(Camera.main.transform, false);
+            b.screen.transform.localPosition = new Vector3(-.43f, .29f, .68f);   // up and to the left, closer than the patient so nothing covers it
+            Look.Box("Back", b.screen.transform, new Vector3(.085f, -.017f, .006f), new Vector3(.21f, .13f, .004f), new Color(.07f, .08f, .08f)).GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            b.hr = Line(b.screen.transform, .015f, .046f); b.blood = Line(b.screen.transform, -.035f, .026f);
             b.audioSrc = go.AddComponent<AudioSource>(); b.audioSrc.spatialBlend = 0f; b.audioSrc.volume = .35f; b.audioSrc.clip = Beep();
             return b;
         }
 
-        // A short sine beep made in code (no audio files needed for the greybox).
+        static TextMeshPro Line(Transform parent, float y, float size)
+        {
+            var t = U.Tag(parent, new Vector3(0, y, 0), "", size); DestroyImmediate(t.GetComponent<FaceCamera>());
+            t.alignment = TextAlignmentOptions.Left; t.rectTransform.pivot = new Vector2(0, .5f); t.transform.localPosition = new Vector3(0, y, 0); t.color = Look.Good; return t;
+        }
+
+        void OnDestroy() { if (screen != null) Destroy(screen); }
+
+        // A short sine beep made in code (no audio file needed).
         static AudioClip Beep()
         {
             int n = 3528; var d = new float[n];
@@ -44,19 +45,17 @@ namespace Lifeline
             float bpm = Game.Blood.Bpm; float frac = Game.Blood.Fraction;
             timer += Time.deltaTime;
             if (timer >= 60f / Mathf.Max(20f, bpm)) { timer = 0f; OnBeat(); }
-            blip.localScale = Vector3.Lerp(blip.localScale, Vector3.one * .06f, Time.deltaTime * 8f);
+            hr.transform.localScale = Vector3.Lerp(hr.transform.localScale, Vector3.one, Time.deltaTime * 8f);
             if (!showScreen) return;
-            hr.text = Mathf.RoundToInt(bpm).ToString();
+            hr.text = "<b>HR " + Mathf.RoundToInt(bpm) + "</b>";
             float loss = 0f, worst = 0f; foreach (var i in Game.I.injuries) { loss += i.bleedRate; worst += i.baseBleed; }
-            blood.text = "Blood " + Mathf.RoundToInt(frac * 100f) + "%   " + (worst <= 0f ? "" : loss < worst * .05f ? Look.Hex(Look.Good, "bleeding stopped")
-                : loss < worst * .5f ? Look.Hex(Look.Warn, "bleeding slowly") : Look.Hex(Look.Bad, "bleeding fast"));
-            bar.localScale = new Vector3(BarW * frac, .03f, .01f);
-            bar.localPosition = new Vector3(-BarW / 2f * (1f - frac), -.175f, -.034f);
+            blood.text = "BLOOD " + Mathf.RoundToInt(frac * 100f) + "%" + (worst <= 0f ? "" : loss < worst * .05f ? "\nbleeding stopped"
+                : loss < worst * .5f ? "\n" + Look.Hex(Look.Warn, "bleeding slowly") : "\n" + Look.Hex(Look.Bad, "bleeding fast"));
         }
 
         void OnBeat()
         {
-            blip.localScale = Vector3.one * .12f;
+            hr.transform.localScale = Vector3.one * 1.12f;
             if (showScreen) audioSrc.Play();
             if (Game.Patient != null) Game.Patient.Pulse();
         }
@@ -70,11 +69,12 @@ namespace Lifeline
 
         public static GameObject Build(Transform parent, Vector3 pos)
         {
-            var g = Look.Box("Phone", parent, pos, new Vector3(.085f, .17f, .014f), new Color(.08f, .08f, .10f), true);
+            var size = new Vector3(.085f, .17f, .014f); var g = new GameObject("Phone"); g.transform.SetParent(parent, false); g.transform.localPosition = pos;
+            g.AddComponent<BoxCollider>().size = size; U.Model("Phone", g.transform, Vector3.zero, size);
             g.transform.localRotation = Quaternion.Euler(90, 0, 0);   // lying on the table, screen up
-            Look.Box("Screen", g.transform, new Vector3(0, .004f, -.0075f), new Vector3(.075f, .145f, .002f), Look.Danger);
+            Look.Box("Screen", g.transform, new Vector3(0, 0, -.0066f), new Vector3(.077f, .148f, .002f), Look.Danger);
             var p = g.AddComponent<Phone>();
-            p.screen = U.Text("Words", g.transform, new Vector3(0, .004f, -.0095f), "", .026f, Look.Text, .072f);
+            p.screen = U.Text("Words", g.transform, new Vector3(0, 0, -.0095f), "", .026f, Look.Text, .072f);
             U.MakeGrabbable(g, _ => false);   // always goes back to the table
             p.grab = g.GetComponent<UnityEngine.XR.Interaction.Toolkit.Interactables.XRGrabInteractable>();
             U.Tag(parent, pos + Vector3.up * .1f, "Phone", .04f).gameObject.AddComponent<NameTag>().tool = g;

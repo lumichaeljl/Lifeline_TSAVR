@@ -9,17 +9,12 @@ namespace Lifeline
 {
     public static class Look
     {
-        // One small set of colors. Red is only for danger, mistakes and the 911 phone.
-        public static readonly Color Panel = new Color(.10f, .11f, .18f);
-        public static readonly Color Row = new Color(.17f, .19f, .29f);
-        public static readonly Color Main = new Color(.16f, .44f, .90f);
-        public static readonly Color Second = new Color(.30f, .34f, .46f);
+        // One small set of colors. Red is only for danger, mistakes and the 911 phone. The case file has its own (CaseFile.cs).
         public static readonly Color Danger = new Color(.85f, .16f, .18f);
         public static readonly Color Good = new Color(.30f, .85f, .50f);
         public static readonly Color Warn = new Color(1f, .80f, .35f);
         public static readonly Color Bad = new Color(1f, .45f, .42f);
         public static readonly Color Text = new Color(.96f, .97f, 1f);
-        public static readonly Color Dim = new Color(.66f, .71f, .83f);
         public static readonly Color GuideBody = new Color(.6f, .3f, .9f);
         public static readonly Color GuideHead = new Color(.8f, .6f, 1f);
 
